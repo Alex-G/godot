@@ -63,6 +63,14 @@ else:
     physx_lib = ""
     physx_libs = []
 
+# Newer PhysX releases (5.13, which physx_gpu builds for AMD GPUs use) have no separate cooking library: it became
+# part of PhysXCommon.
+_physx_cooking = "PhysXCooking_static_64"
+if _physx_cooking in physx_libs and not any(
+    os.path.isfile(os.path.join(physx_lib, name)) for name in (_physx_cooking + ".lib", "lib" + _physx_cooking + ".a")
+):
+    physx_libs.remove(_physx_cooking)
+
 if not os.path.isdir(physx_inc):
     raise SystemExit(
         f"godot_physx: no PhysX SDK include/ directory at '{physx_inc}'. Check physx_sdk= "
