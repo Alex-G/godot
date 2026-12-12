@@ -12,6 +12,12 @@ CMake build, and prints the path to pass to scons as physx_sdk=.
 The GPU build also needs the CUDA Toolkit (CUDA_PATH set or nvcc on PATH).
 SCsub copies the GPU library next to the Godot binary for you.
 
+--rocm builds the GPU projects for AMD GPUs instead (Linux, tested with ROCm 10.2),
+from AMD's HIP port of PhysX at its own pinned revision, into a 'physx-sdk-rocm'
+folder of its own. The scons options are the same as for a CUDA build. The GPU
+library only runs on the GPU architectures it was built for: the ones in this
+machine, or the ones given with --rocm-arch.
+
 --blast additionally builds the Blast SDK (runtime mesh fracture/destruction,
 NvBlast + extensions, backing PhysXDestructible3D and its in-editor fracture
 dialog) from this same checkout's blast/ subdirectory -- it's version-locked
@@ -54,6 +60,13 @@ import sys
 # Pinned so a given godot_physx revision always builds against the same SDK.
 PHYSX_REPO = "https://github.com/NVIDIA-Omniverse/PhysX.git"
 PHYSX_REF = "ovphysx-0.5.11"  # PhysX SDK 5.10.0
+
+# AMD's HIP port of the same SDK, for --rocm. Its GPU projects build for CUDA or ROCm; NVIDIA's repository has CUDA
+# only.
+PHYSX_ROCM_REPO = "https://github.com/AMD-Ecosystem/PhysX.git"
+PHYSX_ROCM_REF = "42d4c033f715aca0a267f68c85cf9c1c4510ad43"  # PhysX SDK 5.13.0, branch moat-port
+# Patches for PHYSX_REF that PHYSX_ROCM_REF already contains.
+PATCHES_IN_ROCM_REF = ("0001-heightfield-gpu-boundary-crash.patch",)
 
 # Alembic and Imath for the editor's groom importer (--alembic), pinned the same way.
 ALEMBIC_REPO = "https://github.com/alembic/alembic.git"
@@ -182,6 +195,64 @@ def build_android(physx, ndk, config, jobs):
     return install
 
 
+def find_rocm():
+    """The ROCm install: ROCM_PATH, or /opt/rocm."""
+    rocm = os.environ.get("ROCM_PATH") or "/opt/rocm"
+    for needed in (("lib", "llvm", "bin", "amdclang++"), ("include", "hip", "hip_runtime.h")):
+        if not os.path.isfile(os.path.join(rocm, *needed)):
+            sys.exit(
+                f"--rocm needs ROCm with the HIP runtime, but there is no {'/'.join(needed)} in {rocm} (set ROCM_PATH)"
+            )
+    return rocm
+
+
+def build_rocm(physx, rocm, archs, config, jobs):
+    """PhysX with its GPU projects built for AMD GPUs. CMake is configured directly, as for Android: the packman tools
+    of generate_projects only fetch what the CUDA build and the snippets need (the switches match
+    linux64-godot-gpu.xml). Returns the installed SDK path."""
+    for tool in ("clang++", "ninja"):
+        if not shutil.which(tool):
+            sys.exit(f"--rocm needs {tool} on PATH")
+    build = os.path.join(physx, "compiler", "linux64-godot-rocm-" + config)
+    install = os.path.join(physx, "install", "linux64-godot-rocm", "PhysX")
+    cmd = [
+        "cmake",
+        "-S",
+        os.path.join(physx, "compiler", "public"),
+        "-B",
+        build,
+        "-G",
+        "Ninja",
+        "--no-warn-unused-cli",
+        "-DCMAKE_C_COMPILER=clang",
+        "-DCMAKE_CXX_COMPILER=clang++",
+        "-DCMAKE_HIP_COMPILER=" + os.path.join(rocm, "lib", "llvm", "bin", "amdclang++"),
+        "-DTARGET_BUILD_PLATFORM=linux",
+        "-DPX_OUTPUT_ARCH=x86",
+        "-DCMAKE_BUILD_TYPE=" + config,
+        "-DPHYSX_ROOT_DIR=" + physx,
+        "-DPX_OUTPUT_LIB_DIR=" + physx,
+        "-DPX_OUTPUT_BIN_DIR=" + physx,
+        "-DPX_BUILDSNIPPETS=FALSE",
+        "-DPX_BUILDPVDRUNTIME=FALSE",
+        "-DPX_GENERATE_STATIC_LIBRARIES=TRUE",
+        "-DPX_CMAKE_SUPPRESS_REGENERATION=TRUE",
+        "-DPX_GENERATE_GPU_PROJECTS=TRUE",
+        "-DPX_GENERATE_GPU_PROJECTS_ONLY=FALSE",
+        "-DPX_GENERATE_GPU_STATIC_LIBRARIES=FALSE",
+        "-DPX_USE_HIP=TRUE",
+        "-DPX_FLOAT_POINT_PRECISE_MATH=FALSE",
+        "-DCMAKE_INSTALL_PREFIX=" + install,
+    ]
+    if archs:  # otherwise CMake takes the GPUs in this machine
+        cmd.append("-DCMAKE_HIP_ARCHITECTURES=" + ";".join(archs.replace(",", ";").split(";")))
+    run(cmd, cwd=physx)
+    run(["cmake", "--build", build, "--target", "install", "--parallel", str(jobs)], cwd=physx)
+    if not os.path.isfile(os.path.join(install, "bin", "linux.x86_64", config, "libPhysXGpu_64.so")):
+        sys.exit("build finished but no libPhysXGpu_64.so under " + install)
+    return install
+
+
 def build_host_flow(src):
     """Flow's own build for this machine (it lives in the checkout's flow/ subdirectory, with a premake5 build whose
     scripts must run from there). Returns (flow dir, its platform folder name). MSVC 14.44 turns warning C4756
@@ -286,6 +357,16 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gpu", action="store_true", help="also build the CUDA GPU projects (needs the CUDA Toolkit)")
     ap.add_argument(
+        "--rocm",
+        action="store_true",
+        help="build the GPU projects for AMD GPUs with ROCm instead of CUDA (Linux; implies --gpu)",
+    )
+    ap.add_argument(
+        "--rocm-arch",
+        metavar="GFX",
+        help="GPU architectures for --rocm, comma separated, e.g. gfx1100,gfx1101 (default: the GPUs in this machine)",
+    )
+    ap.add_argument(
         "--blast",
         action="store_true",
         help="also build the Blast SDK (NvBlast + extensions) from this same checkout's blast/ subdirectory",
@@ -309,25 +390,35 @@ def main():
     ap.add_argument(
         "--src",
         metavar="DIR",
-        help="PhysX checkout to build in; cloned here if absent (default: a 'physx-sdk' directory beside the Godot repo)",
+        help="PhysX checkout to build in; cloned here if absent (default: a 'physx-sdk' directory beside the Godot repo, 'physx-sdk-rocm' with --rocm)",
     )
-    ap.add_argument("--ref", default=PHYSX_REF, help="git ref to check out when cloning (default: %(default)s)")
+    ap.add_argument(
+        "--ref", help=f"git ref to check out when cloning (default: {PHYSX_REF}, or {PHYSX_ROCM_REF[:9]} with --rocm)"
+    )
     ap.add_argument("--jobs", type=int, default=os.cpu_count() or 4, help="parallel build jobs")
     ap.add_argument("--config", default="release", choices=["release", "checked", "profile", "debug"])
     args = ap.parse_args()
 
     android = args.platform == "android"
+    rocm = ""
+    if args.rocm:
+        if args.platform != "linuxbsd" or platform.machine() != "x86_64":
+            sys.exit("--rocm builds on and for x86-64 Linux only")
+        rocm = find_rocm()
+        args.gpu = True
+    elif args.rocm_arch:
+        sys.exit("--rocm-arch goes with --rocm")
     if android:
         if args.gpu or args.alembic:
             sys.exit("--platform android builds the CPU PhysX SDK, Blast and Flow (no --gpu / --alembic)")
         ndk = android_ndk()
-    else:
+    elif not args.rocm:
         preset_base = "vc17win64-godot" if args.platform == "windows" else "linux64-godot"
         preset = preset_base + "-gpu" if args.gpu else preset_base
         preset_file = os.path.join(PRESET_DIR, preset + ".xml")
         if not os.path.isfile(preset_file):
             sys.exit("missing preset: " + preset_file)
-    if args.gpu and not (os.environ.get("CUDA_PATH") or shutil.which("nvcc")):
+    if args.gpu and not args.rocm and not (os.environ.get("CUDA_PATH") or shutil.which("nvcc")):
         sys.exit("--gpu needs the CUDA Toolkit (set CUDA_PATH or put nvcc on PATH)")
 
     # Locate / create the PhysX source tree.
@@ -335,12 +426,25 @@ def main():
     if not src:
         # Beside the Godot repo, not inside it -- SDK source is not part of the tree.
         repo_root = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
-        src = os.path.join(os.path.dirname(repo_root), "physx-sdk")
+        src = os.path.join(os.path.dirname(repo_root), "physx-sdk-rocm" if args.rocm else "physx-sdk")
     src = os.path.abspath(src)
+    if (args.blast or args.flow) and os.name != "nt" and " " in os.path.realpath(src):
+        sys.exit(
+            f"Blast's and Flow's own build scripts fail in a path with spaces ({src}): pass --src with one that has none"
+        )
 
     if not os.path.exists(os.path.join(src, ".git")):  # (a file in a git worktree)
         os.makedirs(os.path.dirname(src), exist_ok=True)
-        run(["git", "clone", "--depth", "1", "--branch", args.ref, PHYSX_REPO, src], cwd=os.path.dirname(src) or ".")
+        if args.rocm:
+            # Pinned to a commit, as the port has no tags: "clone --branch" doesn't take one.
+            run(["git", "init", "--quiet", src], cwd=os.path.dirname(src) or ".")
+            run(["git", "fetch", "--depth", "1", PHYSX_ROCM_REPO, args.ref or PHYSX_ROCM_REF], cwd=src)
+            run(["git", "checkout", "--quiet", "--detach", "FETCH_HEAD"], cwd=src)
+        else:
+            run(
+                ["git", "clone", "--depth", "1", "--branch", args.ref or PHYSX_REF, PHYSX_REPO, src],
+                cwd=os.path.dirname(src) or ".",
+            )
     else:
         print("using existing PhysX checkout: " + src)
 
@@ -351,7 +455,11 @@ def main():
     # Apply bundled patches (fixes not yet in the pinned PhysX ref). Each is a
     # -p1 diff rooted at the checkout; skipped cleanly if already applied.
     if os.path.isdir(PATCH_DIR):
-        for name in sorted(f for f in os.listdir(PATCH_DIR) if f.endswith(".patch")):
+        names = sorted(f for f in os.listdir(PATCH_DIR) if f.endswith(".patch"))
+        if args.rocm:
+            names = [f for f in names if f not in PATCHES_IN_ROCM_REF]
+            names += sorted("rocm/" + f for f in os.listdir(os.path.join(PATCH_DIR, "rocm")) if f.endswith(".patch"))
+        for name in names:
             patch = os.path.join(PATCH_DIR, name)
             if (
                 subprocess.call(["git", "apply", "--reverse", "--check", patch], cwd=src, stderr=subprocess.DEVNULL)
@@ -387,27 +495,40 @@ def main():
         print("    scons platform=android target=template_release arch=arm64 " + " ".join(scons_args))
         return
 
-    # Install the Godot-tuned preset.
-    shutil.copy2(preset_file, os.path.join(physx, "buildtools", "presets", "public", preset + ".xml"))
-
     is_windows = os.name == "nt"
-    gen = "generate_projects.bat" if is_windows else "generate_projects.sh"
-    gen_path = os.path.join(physx, gen)
-    run([gen_path, preset] if is_windows else ["bash", gen_path, preset], cwd=physx)
+    if args.rocm:
+        sdk = build_rocm(physx, rocm, args.rocm_arch, args.config, args.jobs)
+    else:
+        # Install the Godot-tuned preset.
+        shutil.copy2(preset_file, os.path.join(physx, "buildtools", "presets", "public", preset + ".xml"))
 
-    # Visual Studio is a multi-config generator (one build dir, config picked at
-    # build time); on Linux PhysX generates one Makefile build dir per config.
-    build_dir = os.path.join(physx, "compiler", preset if is_windows else preset + "-" + args.config)
-    if not os.path.isdir(build_dir):
-        sys.exit("project generation did not produce " + build_dir)
-    run(
-        ["cmake", "--build", build_dir, "--config", args.config, "--target", "install", "--parallel", str(args.jobs)],
-        cwd=physx,
-    )
+        gen = "generate_projects.bat" if is_windows else "generate_projects.sh"
+        gen_path = os.path.join(physx, gen)
+        run([gen_path, preset] if is_windows else ["bash", gen_path, preset], cwd=physx)
 
-    sdk = os.path.join(physx, "install", preset, "PhysX")
-    if not os.path.isdir(os.path.join(sdk, "include")):
-        sys.exit("build finished but no SDK at " + sdk)
+        # Visual Studio is a multi-config generator (one build dir, config picked at
+        # build time); on Linux PhysX generates one Makefile build dir per config.
+        build_dir = os.path.join(physx, "compiler", preset if is_windows else preset + "-" + args.config)
+        if not os.path.isdir(build_dir):
+            sys.exit("project generation did not produce " + build_dir)
+        run(
+            [
+                "cmake",
+                "--build",
+                build_dir,
+                "--config",
+                args.config,
+                "--target",
+                "install",
+                "--parallel",
+                str(args.jobs),
+            ],
+            cwd=physx,
+        )
+
+        sdk = os.path.join(physx, "install", preset, "PhysX")
+        if not os.path.isdir(os.path.join(sdk, "include")):
+            sys.exit("build finished but no SDK at " + sdk)
 
     # Extra scons options from each optional SDK, printed as one command at the end.
     scons_args = ["physx_sdk=" + sdk.replace("\\", "/")]

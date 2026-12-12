@@ -1,0 +1,22 @@
+diff --git a/physx/source/compiler/cmakegpu/linux/CMakeLists.txt b/physx/source/compiler/cmakegpu/linux/CMakeLists.txt
+index 1a965d3..6e75279 100644
+--- a/physx/source/compiler/cmakegpu/linux/CMakeLists.txt
++++ b/physx/source/compiler/cmakegpu/linux/CMakeLists.txt
+@@ -136,6 +136,17 @@ IF(PX_USE_HIP)
+ 			CACHE STRING "HIP compile object rule (force -x hip for .cu files)")
+ 	ENDIF()
+ 
++	# Pin the language standard of the GPU projects. The CUDA build gets -std=c++14 for its host
++	# files from PHYSX_CXX_FLAGS and nvcc's own C++17 default for the kernels; neither applies
++	# here, so the compilers would use their defaults. Those are C++20 in current GCC and clang,
++	# where std::lerp in the global namespace conflicts with the lerp of cutil_math.h.
++	IF(NOT CMAKE_CXX_STANDARD)
++		SET(CMAKE_CXX_STANDARD 17)
++	ENDIF()
++	IF(NOT CMAKE_HIP_STANDARD)
++		SET(CMAKE_HIP_STANDARD 17)
++	ENDIF()
++
+ 	# Enable the HIP language (must happen before any target is created).
+ 	ENABLE_LANGUAGE(HIP)
+ 	# Without -DCMAKE_HIP_ARCHITECTURES, CMake fills it with the architecture of every

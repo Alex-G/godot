@@ -8,6 +8,16 @@ These are fixes the pinned `PHYSX_REF` (`ovphysx-0.5.11`) doesn't have, either
 upstream fixes that landed later or our own build fixes. Drop a patch once the
 ref is bumped past it.
 
+With `--rocm` the checkout is AMD's HIP port (`PHYSX_ROCM_REF`, PhysX 5.13)
+instead. It already contains `0001`, which is left out there
+(`PATCHES_IN_ROCM_REF`), and gets the patches in `rocm/` on top:
+
+| Patch | Upstream | Fixes |
+| --- | --- | --- |
+| `rocm/0001-pin-cxx-standard.patch` | none (not reported yet) | The HIP build sets no C++ standard, so its GPU projects get the compilers' default. That is C++20 in GCC 16 and ROCm 10.2's clang, where `std::lerp` conflicts with PhysX's own `lerp` and nothing compiles. Pins C++17, nvcc's default. |
+
+The other patches:
+
 | Patch | Upstream | Fixes |
 | --- | --- | --- |
 | `0001-heightfield-gpu-boundary-crash.patch` | [PR #503](https://github.com/NVIDIA-Omniverse/PhysX/pull/503) / [issue #502](https://github.com/NVIDIA-Omniverse/PhysX/issues/502) | GPU sphere–height-field narrowphase reads ~8 GB out of bounds at a height-field rim triangle (the `BOUNDARY` adjacency sentinel is passed to `getTriangle()` unchecked) → `CUDA_ERROR_ILLEGAL_ADDRESS`, dead CUDA context. Latent until the bad address is unmapped, which a renderer sharing the GPU makes reliable. |

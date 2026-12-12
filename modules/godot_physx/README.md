@@ -108,8 +108,8 @@ on Linux) next to the built binary automatically (a real SCons dependency,
 keyed on `physx_sdk=`'s own library — it only re-copies when that changes,
 not on every build).
 
-At startup a GPU build logs `PhysX: CUDA context ready on device '...'`; if no
-usable CUDA device is found it warns and falls back to CPU simulation.
+At startup a GPU build logs `PhysX: GPU context ready on device '...'`; if no
+usable GPU is found it warns and falls back to CPU simulation.
 
 `build_physx.py` compiles native GPU code (SASS) for `sm_75` (Turing) through
 `sm_120` (Blackwell), plus a PTX fallback the driver JITs for anything newer.
@@ -117,6 +117,40 @@ Older cards (Pascal `sm_61` and below) aren't targeted; widen the SASS list in
 `misc/physx_patches/0002-gpu-turing-sm75-arch.patch` if you need one. A card
 with no matching SASS still runs, but every kernel is JIT-compiled at load and
 GPU dynamics is several times slower.
+
+### AMD GPUs (ROCm, Linux)
+
+GPU dynamics also runs on AMD GPUs, with the PhysX SDK built from AMD's HIP port
+([AMD-Ecosystem/PhysX](https://github.com/AMD-Ecosystem/PhysX), branch
+`moat-port`, PhysX 5.13) instead of NVIDIA's repository. It needs ROCm with the
+HIP runtime (`/opt/rocm`, or `ROCM_PATH`), clang, CMake and Ninja; no CUDA toolkit.
+Tested with ROCm 10.2 on a Radeon RX 7800 XT (gfx1101) only:
+
+```
+python modules/godot_physx/misc/build_physx.py --rocm
+scons platform=linuxbsd target=editor physx_sdk="<path it prints>" physx_gpu=yes
+```
+
+The module is the same for both: PhysX keeps its CUDA names in its API, so
+everything below that asks for "a CUDA device" (the PBD fluid, GPU cloth and
+soft bodies, `PhysX.is_gpu_available()`) works on the AMD GPU in such a build.
+What differs:
+
+- `libPhysXGpu_64.so` only runs on the GPU architectures it was built for, by
+  default those in the machine (there is no PTX-like fallback). Name others with
+  `--rocm-arch gfx1100,gfx1101,...` for a game you ship.
+- The player's machine needs the ROCm HIP runtime (`libamdhip64.so.7`), which
+  the graphics driver doesn't include. Without it the game runs on the CPU.
+- One binary is for CUDA or for ROCm, not both: the static PhysX library it
+  links decides how the GPU library is loaded.
+- The amdgpu driver can pause a process's ROCm work for about 100 ms, which
+  shows as a single slow physics step (seen about once per run while a Flow grid
+  fills, probably as its graphics memory grows). `evicted_ms` under
+  `/sys/class/kfd/kfd/proc/<pid>/stats_*/` counts it.
+
+`--blast`, `--flow` and `--alembic` work with `--rocm` too. Blast's and Flow's
+own build scripts fail in a path with spaces, so keep the checkout out of one
+(`--src`).
 
 To confirm a stock build is unaffected, build with
 `module_godot_physx_enabled=no` (or simply without an SDK configured).

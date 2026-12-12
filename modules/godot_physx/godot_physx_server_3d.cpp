@@ -1529,15 +1529,15 @@ void GodotPhysXServer3D::init() {
 			px_cuda = nullptr;
 		}
 		if (px_cuda) {
-			print_line(vformat("PhysX: CUDA context ready on device '%s' -> GPU dynamics available.", px_cuda->getDeviceName()));
+			print_line(vformat("PhysX: GPU context ready on device '%s' -> GPU dynamics available.", px_cuda->getDeviceName()));
 		} else if (px_error_callback.gpu_module_load_failed) {
 #ifdef WINDOWS_ENABLED
 			WARN_PRINT("PhysX: PhysXGpu_64.dll was not found next to the executable; falling back to CPU simulation. Ship it with the game (see the module README, \"Exporting a game\").");
 #else
-			WARN_PRINT("PhysX: libPhysXGpu_64.so was not found next to the executable; falling back to CPU simulation. Ship it with the game (see the module README, \"Exporting a game\").");
+			WARN_PRINT("PhysX: libPhysXGpu_64.so could not be loaded; falling back to CPU simulation. It belongs next to the executable (ship it with the game, see the module README, \"Exporting a game\"), and its ROCm build also needs the ROCm HIP runtime (libamdhip64.so.7) installed.");
 #endif
 		} else {
-			WARN_PRINT("PhysX: no usable CUDA device; falling back to CPU simulation.");
+			WARN_PRINT("PhysX: no usable GPU (CUDA, or ROCm with an SDK built by build_physx.py --rocm); falling back to CPU simulation.");
 		}
 	} else {
 		print_verbose("PhysX: enhanced_determinism is set -> GPU dynamics disabled (the GPU solver is not deterministic).");
