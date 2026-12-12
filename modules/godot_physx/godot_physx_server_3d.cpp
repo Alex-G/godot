@@ -64,10 +64,19 @@ public:
 	// libPhysXGpu_64.so) -- so the CPU-fallback warning can name the real cause
 	// (a library missing next to an exported game) instead of blaming the GPU.
 	bool gpu_module_load_failed = false;
+	// A GPU library without code for this GPU fails once for each of its dozens of
+	// kernel modules, loading and unloading: only the first one is printed.
+	bool gpu_code_error_printed = false;
 
 	virtual void reportError(PxErrorCode::Enum p_code, const char *p_message, const char *p_file, int p_line) override {
 		if (p_message && strstr(p_message, "PhysXGpu") && strstr(p_message, "load")) {
 			gpu_module_load_failed = true;
+		}
+		if (p_message && strstr(p_message, "load") && (strstr(p_message, "HIP module") || strstr(p_message, "CUDA module data"))) {
+			if (gpu_code_error_printed) {
+				return;
+			}
+			gpu_code_error_printed = true;
 		}
 		const String msg = vformat("PhysX: %s (%s:%d)", p_message, p_file, p_line);
 		if (p_code & (PxErrorCode::eABORT | PxErrorCode::eINTERNAL_ERROR | PxErrorCode::eINVALID_OPERATION | PxErrorCode::eINVALID_PARAMETER | PxErrorCode::eOUT_OF_MEMORY)) {
@@ -79,6 +88,21 @@ public:
 };
 
 GodotPxErrorCallback px_error_callback;
+
+#ifdef GODOT_PHYSX_GPU
+// Whether the GPU library has code for this GPU. PhysX calls the context valid even when none of its kernel modules
+// loaded, and then nothing simulates: a ROCm build only has code for the architectures it was built for.
+bool has_gpu_code(PxCudaContextManager *p_cuda) {
+	const CUmodule *modules = p_cuda->getCuModules();
+	const PxU32 module_count = PxGetCudaModuleTableSize();
+	for (PxU32 i = 0; i < module_count; i++) {
+		if (modules[i]) {
+			return true;
+		}
+	}
+	return false;
+}
+#endif
 
 } //namespace
 
@@ -1528,8 +1552,16 @@ void GodotPhysXServer3D::init() {
 			px_cuda->release();
 			px_cuda = nullptr;
 		}
+		String unsupported_gpu;
+		if (px_cuda && !has_gpu_code(px_cuda)) {
+			unsupported_gpu = px_cuda->getDeviceName();
+			px_cuda->release();
+			px_cuda = nullptr;
+		}
 		if (px_cuda) {
 			print_line(vformat("PhysX: GPU context ready on device '%s' -> GPU dynamics available.", px_cuda->getDeviceName()));
+		} else if (!unsupported_gpu.is_empty()) {
+			WARN_PRINT(vformat("PhysX: the PhysXGpu library has no code for this GPU ('%s'); falling back to CPU simulation. A ROCm build only runs on the GPU architectures it was built for (see --rocm-arch in the module README).", unsupported_gpu));
 		} else if (px_error_callback.gpu_module_load_failed) {
 #ifdef WINDOWS_ENABLED
 			WARN_PRINT("PhysX: PhysXGpu_64.dll was not found next to the executable; falling back to CPU simulation. Ship it with the game (see the module README, \"Exporting a game\").");

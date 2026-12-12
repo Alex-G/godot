@@ -137,8 +137,10 @@ soft bodies, `PhysX.is_gpu_available()`) works on the AMD GPU in such a build.
 What differs:
 
 - `libPhysXGpu_64.so` only runs on the GPU architectures it was built for, by
-  default those in the machine (there is no PTX-like fallback). Name others with
-  `--rocm-arch gfx1100,gfx1101,...` for a game you ship.
+  default those in the machine (there is no PTX-like fallback). On other GPUs the
+  game warns and runs on the CPU. For a game you ship, name more with
+  `--rocm-arch gfx1030,gfx1100,...` (about 5 MB each), or a whole family, such as
+  `gfx11-generic` for RDNA 3.
 - The player's machine needs the ROCm HIP runtime (`libamdhip64.so.7`), which
   the graphics driver doesn't include. Without it the game runs on the CPU.
 - One binary is for CUDA or for ROCm, not both: the static PhysX library it
