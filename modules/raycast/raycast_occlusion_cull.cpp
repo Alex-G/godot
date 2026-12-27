@@ -623,6 +623,11 @@ void RaycastOcclusionCull::buffer_update(RID p_buffer, uint32_t p_view_count, co
 		return;
 	}
 
+	// To look behind the blockers: what was hidden when this was set stays hidden, wherever the camera goes.
+	if (ProjectSettings::get_singleton()->has_setting("debug/freeze_occlusion_culling")) {
+		return;
+	}
+
 	Scenario &scenario = scenarios[buffer.scenario_rid];
 	scenario.update();
 
