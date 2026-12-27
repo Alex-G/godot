@@ -31,6 +31,7 @@
 #include "xr_vrs.h"
 
 #include "core/object/class_db.h"
+#include "core/templates/local_vector.h"
 #include "servers/rendering/renderer_scene_render.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server.h"
@@ -158,14 +159,22 @@ RID XRVRS::make_vrs_texture(const Size2 &p_target_size, const Vector<Vector2> &p
 			region_offset = (Point2)vrs_render_region.position / p_target_size * vrs_sizei;
 		}
 
-		for (int i = 0; i < eye_foci.size() && i < RendererSceneRender::MAX_RENDER_VIEWS; i++) {
+		const int view_count = MIN((int)eye_foci.size(), (int)RendererSceneRender::MAX_RENDER_VIEWS);
+		LocalVector<Vector2i> view_centers;
+		for (int i = 0; i < view_count; i++) {
+			view_centers.push_back(Vector2i(
+					int(vrs_size.x * (eye_foci[i].x + 1.0) * region_ratio.x * 0.5) + region_offset.x,
+					int(vrs_size.y * (-eye_foci[i].y + 1.0) * region_ratio.y * 0.5) + region_offset.y));
+		}
+
+		// Some hardware shades all views with the first layer. The other eye would then be sharp next to where it looks,
+		// so there each layer is sharp at the focus of every eye.
+		const bool has_layers = rd->vrs_has_layers();
+
+		for (int i = 0; i < view_count; i++) {
 			PackedByteArray data;
 			data.resize(vrs_sizei.x * vrs_sizei.y * 2);
 			uint8_t *data_ptr = data.ptrw();
-
-			Vector2i view_center;
-			view_center.x = int(vrs_size.x * (eye_foci[i].x + 1.0) * region_ratio.x * 0.5) + region_offset.x;
-			view_center.y = int(vrs_size.y * (-eye_foci[i].y + 1.0) * region_ratio.y * 0.5) + region_offset.y;
 
 			int d = 0;
 			for (int y = 0; y < vrs_sizei.y; y++) {
@@ -173,8 +182,11 @@ RID XRVRS::make_vrs_texture(const Size2 &p_target_size, const Vector<Vector2> &p
 					// Generate a density map that represents the distance to the view focus point. While this leaves the opportunities
 					// offered by the density map being different in each direction currently unused, it was found to give better tile
 					// distribution on hardware that supports the feature natively. This area is open to improvements in the future.
-					Vector2 offset = Vector2(x - view_center.x, y - view_center.y) / region_ratio;
-					real_t density = MAX(offset.length() - min_radius, 0.0) / outer_radius;
+					real_t distance = Math::INF;
+					for (int j = has_layers ? i : 0; j < (has_layers ? i + 1 : view_count); j++) {
+						distance = MIN(distance, (Vector2(x - view_centers[j].x, y - view_centers[j].y) / region_ratio).length());
+					}
+					real_t density = MAX(distance - min_radius, 0.0) / outer_radius;
 					data_ptr[d++] = CLAMP(255.0 * density, 0, 255);
 					data_ptr[d++] = CLAMP(255.0 * density, 0, 255);
 				}

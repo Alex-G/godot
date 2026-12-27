@@ -517,6 +517,7 @@ public:
 	VRSMethod vrs_get_method() const;
 	DataFormat vrs_get_format() const;
 	Size2i vrs_get_texel_size() const;
+	bool vrs_has_layers() const;
 
 	/*********************/
 	/**** FRAMEBUFFER ****/

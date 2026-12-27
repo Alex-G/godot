@@ -892,6 +892,7 @@ public:
 		bool pipeline_supported = false;
 		bool primitive_supported = false;
 		bool attachment_supported = false;
+		bool attachment_layers_supported = true; // If false, all views are shaded with the first layer.
 	};
 
 	struct FragmentDensityMapCapabilities {

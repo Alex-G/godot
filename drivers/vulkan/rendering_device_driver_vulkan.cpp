@@ -1225,6 +1225,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 				fsr_capabilities.max_texel_size.y = fsr_properties.maxFragmentShadingRateAttachmentTexelSize.height;
 				fsr_capabilities.max_fragment_size.x = fsr_properties.maxFragmentSize.width; // either 4 or 8
 				fsr_capabilities.max_fragment_size.y = fsr_properties.maxFragmentSize.height; // generally the same as width
+				fsr_capabilities.attachment_layers_supported = fsr_properties.layeredShadingRateAttachments; // not on AMD with RADV
 
 				print_verbose(String("  Attachment fragment shading rate") +
 						String(", min texel size: (") + itos(fsr_capabilities.min_texel_size.x) + String(", ") + itos(fsr_capabilities.min_texel_size.y) + String(")") +

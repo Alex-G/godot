@@ -3577,6 +3577,10 @@ Size2i RenderingDevice::vrs_get_texel_size() const {
 	return vrs_texel_size;
 }
 
+bool RenderingDevice::vrs_has_layers() const {
+	return vrs_method != VRS_METHOD_FRAGMENT_SHADING_RATE || driver->get_fragment_shading_rate_capabilities().attachment_layers_supported;
+}
+
 RenderingDevice::FramebufferFormatID RenderingDevice::framebuffer_format_create(const Vector<AttachmentFormat> &p_format, uint32_t p_view_count, int32_t p_fragment_density_map_attachment) {
 	FramebufferPass pass;
 	for (int i = 0; i < p_format.size(); i++) {
