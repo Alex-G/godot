@@ -2804,8 +2804,11 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 
 	RENDER_TIMESTAMP("Update Occlusion Buffer")
 
-	// For now just cull on the first camera
-	RendererSceneOcclusionCull::get_singleton()->buffer_update(p_viewport, camera_data.main_transform, camera_data.main_projection, camera_data.is_orthogonal);
+	Transform3D view_transforms[RendererSceneRender::MAX_RENDER_VIEWS];
+	for (uint32_t v = 0; v < camera_data.view_count; v++) {
+		view_transforms[v] = transform * camera->offsets[v];
+	}
+	RendererSceneOcclusionCull::get_singleton()->buffer_update(p_viewport, camera_data.view_count, view_transforms, camera->projections.ptr(), camera_data.is_orthogonal);
 
 	_render_scene(&camera_data, p_render_buffers, environment, camera->attributes, compositor, camera->visible_layers, p_scenario, p_viewport, p_shadow_atlas, RID(), -1, p_screen_mesh_lod_threshold, p_window_output_max_value, true, r_render_info);
 #endif

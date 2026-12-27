@@ -160,6 +160,21 @@ public:
 	public:
 		static bool occlusion_jitter_enabled;
 
+		// With two eyes, each has a buffer of its own. Past the edge of something close, one eye sees what is hidden from the
+		// other, and between two walls even what is hidden from any single point behind or between them.
+		struct Eye {
+			Transform3D inv_transform;
+			Vector3 position;
+			Projection projection;
+			real_t z_near = 0.0;
+		};
+		Eye eye;
+		const HZBuffer *other_eye = nullptr;
+
+		_FORCE_INLINE_ bool is_occluded_from_eye(const real_t p_bounds[6], bool p_is_orthogonal) const {
+			return _is_occluded(p_bounds, eye.position, eye.inv_transform, eye.projection, eye.z_near, p_is_orthogonal);
+		}
+
 		_FORCE_INLINE_ bool is_empty() const {
 			return sizes.is_empty();
 		}
@@ -173,7 +188,7 @@ public:
 		// allowing occlusion timers to delay the disappearance
 		// of objects to prevent flickering when using jittering.
 		_FORCE_INLINE_ bool is_occluded(const real_t p_bounds[6], const Vector3 &p_cam_position, const Transform3D &p_cam_inv_transform, const Projection &p_cam_projection, real_t p_near, bool p_is_orthogonal, uint64_t &r_occlusion_timeout) const {
-			bool occluded = _is_occluded(p_bounds, p_cam_position, p_cam_inv_transform, p_cam_projection, p_near, p_is_orthogonal);
+			bool occluded = other_eye ? is_occluded_from_eye(p_bounds, p_is_orthogonal) && other_eye->is_occluded_from_eye(p_bounds, p_is_orthogonal) : _is_occluded(p_bounds, p_cam_position, p_cam_inv_transform, p_cam_projection, p_near, p_is_orthogonal);
 
 			// Special case, temporal jitter disabled,
 			// so we don't use occlusion timers.
@@ -229,7 +244,7 @@ public:
 	}
 	virtual void buffer_set_scenario(RID p_buffer, RID p_scenario) { _print_warning(); }
 	virtual void buffer_set_size(RID p_buffer, const Vector2i &p_size) { _print_warning(); }
-	virtual void buffer_update(RID p_buffer, const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal) {}
+	virtual void buffer_update(RID p_buffer, uint32_t p_view_count, const Transform3D *p_cam_transforms, const Projection *p_cam_projections, bool p_cam_orthogonal) {}
 
 	virtual RID buffer_get_debug_texture(RID p_buffer) {
 		_print_warning();

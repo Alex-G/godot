@@ -515,6 +515,7 @@ void RaycastOcclusionCull::add_buffer(RID p_buffer) {
 void RaycastOcclusionCull::remove_buffer(RID p_buffer) {
 	ERR_FAIL_COND(!buffers.has(p_buffer));
 	buffers.erase(p_buffer);
+	other_eyes.erase(p_buffer);
 }
 
 void RaycastOcclusionCull::buffer_set_scenario(RID p_buffer, RID p_scenario) {
@@ -593,7 +594,25 @@ Rect2 _get_viewport_rect(const Projection &p_cam_projection) {
 	return Rect2(bottom_left, 2 * half_extents);
 }
 
-void RaycastOcclusionCull::buffer_update(RID p_buffer, const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal) {
+void RaycastOcclusionCull::_trace(RaycastHZBuffer &p_buffer, Scenario &p_scenario, const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal) {
+	Rect2 vp_rect = _get_viewport_rect(p_cam_projection);
+	Vector2 bottom_left = vp_rect.position;
+	bottom_left += _get_jitter(vp_rect, p_buffer.get_occlusion_buffer_size());
+	Vector3 near_bottom_left = Vector3(bottom_left.x, bottom_left.y, -p_cam_projection.get_z_near());
+
+	p_buffer.update_camera_rays(p_cam_transform, near_bottom_left, vp_rect.get_size(), p_cam_projection.get_z_far(), p_cam_orthogonal);
+
+	p_scenario.raycast(p_buffer.camera_rays, p_buffer.camera_ray_masks.ptr(), p_buffer.camera_rays_tile_count);
+	p_buffer.sort_rays(-p_cam_transform.basis.get_column(2), p_cam_orthogonal);
+	p_buffer.update_mips();
+
+	p_buffer.eye.inv_transform = p_cam_transform.affine_inverse();
+	p_buffer.eye.position = p_cam_transform.origin;
+	p_buffer.eye.projection = p_cam_projection;
+	p_buffer.eye.z_near = p_cam_projection.get_z_near();
+}
+
+void RaycastOcclusionCull::buffer_update(RID p_buffer, uint32_t p_view_count, const Transform3D *p_cam_transforms, const Projection *p_cam_projections, bool p_cam_orthogonal) {
 	if (!buffers.has(p_buffer)) {
 		return;
 	}
@@ -607,16 +626,16 @@ void RaycastOcclusionCull::buffer_update(RID p_buffer, const Transform3D &p_cam_
 	Scenario &scenario = scenarios[buffer.scenario_rid];
 	scenario.update();
 
-	Rect2 vp_rect = _get_viewport_rect(p_cam_projection);
-	Vector2 bottom_left = vp_rect.position;
-	bottom_left += _get_jitter(vp_rect, buffer.get_occlusion_buffer_size());
-	Vector3 near_bottom_left = Vector3(bottom_left.x, bottom_left.y, -p_cam_projection.get_z_near());
-
-	buffer.update_camera_rays(p_cam_transform, near_bottom_left, vp_rect.get_size(), p_cam_projection.get_z_far(), p_cam_orthogonal);
-
-	scenario.raycast(buffer.camera_rays, buffer.camera_ray_masks.ptr(), buffer.camera_rays_tile_count);
-	buffer.sort_rays(-p_cam_transform.basis.get_column(2), p_cam_orthogonal);
-	buffer.update_mips();
+	_trace(buffer, scenario, p_cam_transforms[0], p_cam_projections[0], p_cam_orthogonal);
+	if (p_view_count > 1) {
+		RaycastHZBuffer &other_eye = other_eyes[p_buffer];
+		other_eye.resize(buffer.get_occlusion_buffer_size());
+		_trace(other_eye, scenario, p_cam_transforms[1], p_cam_projections[1], p_cam_orthogonal);
+		buffer.other_eye = &other_eye;
+	} else {
+		buffer.other_eye = nullptr;
+		other_eyes.erase(p_buffer);
+	}
 }
 
 RaycastOcclusionCull::HZBuffer *RaycastOcclusionCull::buffer_get_ptr(RID p_buffer) {
@@ -651,7 +670,8 @@ void RaycastOcclusionCull::_init_embree() {
 	_MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
 #endif
 
-	String settings = vformat("threads=%d", MAX(1, OS::get_singleton()->get_processor_count() - 2));
+	// These only rebuild the scene in the background. With more, that takes the cores from the frame that is being made.
+	String settings = "threads=1";
 	ebr_device = rtcNewDevice(settings.utf8().ptr());
 }
 
