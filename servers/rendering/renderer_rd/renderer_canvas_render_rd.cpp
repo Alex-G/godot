@@ -1620,6 +1620,16 @@ void RendererCanvasRenderRD::CanvasShaderData::set_code(const String &p_code) {
 	ubo_size = gen_code.uniform_total_size;
 	ubo_offsets = gen_code.uniform_offsets;
 	texture_uniforms = gen_code.texture_uniforms;
+
+	compile_common_pipelines();
+}
+
+void RendererCanvasRenderRD::CanvasShaderData::compile_common_pipelines() {
+	// Ubershaders would not help here, as there are just three specializations. What stalls is that nothing is compiled before the first draw.
+	RendererCanvasRenderRD *canvas_singleton = static_cast<RendererCanvasRenderRD *>(RendererCanvasRender::singleton);
+	for (const PipelineKey &key : canvas_singleton->shader.common_pipelines) {
+		pipeline_hash_map.compile_pipeline(key, key.hash(), RSE::PIPELINE_SOURCE_CANVAS, false);
+	}
 }
 
 bool RendererCanvasRenderRD::CanvasShaderData::is_animated() const {
@@ -2015,6 +2025,29 @@ RendererCanvasRenderRD::RendererCanvasRenderRD() {
 		// PRIMITIVE
 		vf.write[attrib_F_index].format = RD::DATA_FORMAT_R32G32B32A32_UINT;
 		shader.primitive_vertex_format_id = RD::get_singleton()->vertex_format_create(vf);
+	}
+
+	{ // What most of the UI is drawn with: rects and glyphs, style boxes, and lines.
+		// shortcut: only for viewports without HDR 2D and MSAA 2D, add their formats once a project with them stutters.
+		RID render_target = texture_storage->render_target_create();
+		texture_storage->render_target_set_size(render_target, 1, 1, 1);
+		PolygonID polygon = request_polygon({}, { Point2(), Point2(), Point2() }, { Color(), Color(), Color() });
+
+		PipelineKey key;
+		key.framebuffer_format_id = RD::get_singleton()->framebuffer_get_format(texture_storage->render_target_get_rd_framebuffer(render_target));
+		key.variant = SHADER_VARIANT_QUAD;
+		key.vertex_format_id = shader.quad_vertex_format_id;
+		key.render_primitive = RD::RENDER_PRIMITIVE_TRIANGLES;
+		shader.common_pipelines.push_back(key);
+		key.variant = SHADER_VARIANT_ATTRIBUTES;
+		key.vertex_format_id = polygon_buffers.polygons[polygon].vertex_format_id;
+		shader.common_pipelines.push_back(key);
+		key.render_primitive = RD::RENDER_PRIMITIVE_TRIANGLE_STRIPS;
+		shader.common_pipelines.push_back(key);
+
+		free_polygon(polygon);
+		texture_storage->render_target_free(render_target);
+		shader.default_version_data->compile_common_pipelines();
 	}
 
 	{ //primitive

@@ -167,6 +167,7 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 
 		void _clear_vertex_input_mask_cache();
 		void _create_pipeline(PipelineKey p_pipeline_key);
+		void compile_common_pipelines();
 		virtual void set_code(const String &p_Code);
 		virtual bool is_animated() const;
 		virtual bool casts_shadows() const;
@@ -189,6 +190,7 @@ class RendererCanvasRenderRD : public RendererCanvasRender {
 		RID quad_index_array;
 		RD::VertexFormatID quad_vertex_format_id;
 		RD::VertexFormatID primitive_vertex_format_id;
+		LocalVector<PipelineKey> common_pipelines; // Compiled in the background for each shader as soon as it is loaded.
 		ShaderCompiler compiler;
 		uint32_t pipeline_compilations[RSE::PIPELINE_SOURCE_MAX] = {};
 		Mutex mutex;
