@@ -50,17 +50,16 @@ jobs:
           path: *sdk
           key: *key
 
-      - name: Direct3D 12, ANGLE and AccessKit
+      - name: Direct3D 12 and AccessKit
         shell: cmd
         run: |
           python misc\scripts\install_d3d12_sdk_windows.py || exit /b 1
-          python misc\scripts\install_angle.py || exit /b 1
           python misc\scripts\install_accesskit.py || exit /b 1
 
       - name: Build Godot
         shell: cmd
         run: >-
-          scons platform=windows target=editor d3d12=yes angle=yes accesskit=yes debug_symbols=no
+          scons platform=windows target=editor d3d12=yes angle=no accesskit=yes debug_symbols=no
           physx_sdk=C:/sdk/physx/physx/install/vc17win64-godot/PhysX
           blast_sdk=C:/sdk/physx/blast/_build/windows-x86_64/release/blast-sdk
           flow_sdk=C:/sdk/physx/flow alembic_sdk=C:/sdk/alembic-sdk/install
