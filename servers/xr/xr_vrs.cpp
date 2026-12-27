@@ -99,6 +99,10 @@ Rect2i XRVRS::get_vrs_render_region() const {
 }
 
 void XRVRS::set_vrs_render_region(const Rect2i &p_vrs_render_region) {
+	// OpenXR sets this every frame.
+	if (vrs_render_region == p_vrs_render_region) {
+		return;
+	}
 	vrs_render_region = p_vrs_render_region;
 	vrs_dirty = true;
 }
@@ -129,7 +133,13 @@ RID XRVRS::make_vrs_texture(const Size2 &p_target_size, const Vector<Vector2> &p
 	// For our standard VRS extension on Vulkan this means a maximum of 8x8.
 	// For the density map extension this scales depending on the max texel size.
 
-	if (target_size != vrs_sizei || eye_foci != p_eye_foci || vrs_dirty) {
+	// Tracked eyes never rest, and making the texture is slow. So it only follows them once they look somewhere else.
+	bool foci_moved = eye_foci.size() != p_eye_foci.size();
+	for (int i = 0; i < eye_foci.size() && !foci_moved; i++) {
+		foci_moved = eye_foci[i].distance_to(p_eye_foci[i]) > 0.03;
+	}
+
+	if (target_size != vrs_sizei || foci_moved || vrs_dirty) {
 		// Out with the old.
 		if (vrs_texture.is_valid()) {
 			RS::get_singleton()->free_rid(vrs_texture);
