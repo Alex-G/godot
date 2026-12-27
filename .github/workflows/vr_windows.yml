@@ -1,0 +1,86 @@
+# The Windows editor of this branch, with PhysX (CPU), Blast, Flow and Alembic, as a zip to download.
+name: VR build for Windows
+on:
+  push:
+    branches: [vr-fixes]
+  workflow_dispatch:
+
+concurrency:
+  group: vr-windows
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  editor:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    env:
+      PYTHONIOENCODING: utf8
+      PM_PACKAGES_ROOT: C:\packman
+      BUILD_NAME: vr_fixes
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Python and SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: Keep the SDKs
+        id: sdk
+        uses: actions/cache/restore@v6
+        with:
+          path: &sdk |
+            C:\sdk\physx\physx\install
+            C:\sdk\physx\blast\_build\windows-x86_64\release\blast-sdk
+            C:\sdk\physx\flow\include
+            C:\sdk\physx\flow\_build\windows-x86_64\release\*.dll
+            C:\sdk\alembic-sdk\install
+          key: &key vr-sdk-windows-${{ hashFiles('modules/godot_physx/misc/build_physx.py', 'modules/godot_physx/misc/physx_patches/*', 'modules/godot_physx/misc/physx_presets/*') }}
+
+      - name: Build PhysX, Blast, Flow and Alembic
+        if: steps.sdk.outputs.cache-hit != 'true'
+        shell: cmd
+        run: python modules\godot_physx\misc\build_physx.py --platform windows --blast --flow --alembic --src C:\sdk\physx
+
+      - name: Save the SDKs
+        if: steps.sdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: *sdk
+          key: *key
+
+      - name: Direct3D 12, ANGLE and AccessKit
+        shell: cmd
+        run: |
+          python misc\scripts\install_d3d12_sdk_windows.py || exit /b 1
+          python misc\scripts\install_angle.py || exit /b 1
+          python misc\scripts\install_accesskit.py || exit /b 1
+
+      - name: Build Godot
+        shell: cmd
+        run: >-
+          scons platform=windows target=editor d3d12=yes angle=yes accesskit=yes debug_symbols=no
+          physx_sdk=C:/sdk/physx/physx/install/vc17win64-godot/PhysX
+          blast_sdk=C:/sdk/physx/blast/_build/windows-x86_64/release/blast-sdk
+          flow_sdk=C:/sdk/physx/flow alembic_sdk=C:/sdk/alembic-sdk/install
+
+      - name: Check that it starts
+        shell: cmd
+        run: bin\godot.windows.editor.x86_64.console.exe --version
+
+      - name: Add the licenses
+        shell: cmd
+        run: |
+          copy LICENSE.txt bin\ && copy COPYRIGHT.txt bin\
+          copy modules\godot_physx\LICENSE bin\godot_physx-LICENSE.txt && copy modules\godot_physx\PHYSX-LICENSE.md bin\ && copy modules\godot_physx\ALEMBIC-LICENSE.md bin\
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: godot-4.8-physx-0.5.0-beta-vr-windows-x86_64-editor
+          path: |
+            bin/*.exe
+            bin/*.dll
+            bin/*LICENSE*
+            bin/COPYRIGHT.txt
+          if-no-files-found: error
