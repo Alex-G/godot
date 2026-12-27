@@ -135,8 +135,13 @@ layout(set = 0, binding = 9, std140) uniform Frame {
 	// buffer, so a reflection marched across the screen passes them without knowing.
 	vec4 clear_lo;
 	vec4 clear_hi;
+	mat4 head_to_view; // XR: the eye's turn against the head, in whose view space Godot writes the normals
 }
 f;
+
+vec3 view_normal(vec3 stored) {
+	return normalize(mat3(f.head_to_view) * (stored * 2.0 - 1.0));
+}
 
 float luminance(vec3 c) {
 	return dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -1495,7 +1500,7 @@ void main() {
 		imageStore(rays_out, px, vec4(0.0));
 		return;
 	}
-	vec3 n = normalize(texelFetch(normal_tex, fp, 0).xyz * 2.0 - 1.0);
+	vec3 n = view_normal(texelFetch(normal_tex, fp, 0).xyz);
 	vec2 noise;
 	vec3 t, b;
 	ray_basis(px, n, noise, t, b);
@@ -1698,7 +1703,7 @@ void main() {
 	{
 		// This frame's rays again, with the brightness each saw (PASS_TRACE's ray_code).
 		vec4 codes = texelFetch(rays_tex, px, 0);
-		vec3 n = normalize(texelFetch(normal_tex, fp, 0).xyz * 2.0 - 1.0);
+		vec3 n = view_normal(texelFetch(normal_tex, fp, 0).xyz);
 		int rays = clamp(int(f.cache.w), 1, 4);
 		vec2 noise;
 		vec3 t, b;
@@ -1867,7 +1872,7 @@ void main() {
 	}
 	vec2 fpc = vec2(frame_pixel(px, f.sizes.zw));
 	vec3 pos = view_from_linear(fpc, z, f.proj_info);
-	vec3 n = normalize(texelFetch(normal_tex, ivec2(fpc), 0).xyz * 2.0 - 1.0);
+	vec3 n = view_normal(texelFetch(normal_tex, ivec2(fpc), 0).xyz);
 	float lc = luminance(c.rgb);
 	float sigma = 4.0 * sqrt(v) + 1e-3;
 	const float k[3] = float[](0.375, 0.25, 0.0625);
@@ -1888,7 +1893,7 @@ void main() {
 				continue;
 			}
 			vec2 fq = vec2(frame_pixel(q, f.sizes.zw));
-			vec3 nq = normalize(texelFetch(normal_tex, ivec2(fq), 0).xyz * 2.0 - 1.0);
+			vec3 nq = view_normal(texelFetch(normal_tex, ivec2(fq), 0).xyz);
 			vec4 cq = texelFetch(light_in, q, 0);
 			// Same plane: the neighbour's distance from this texel's tangent plane, against a tolerance growing with depth.
 			float plane = abs(dot(n, view_from_linear(fq, zq, f.proj_info) - pos));
@@ -2004,7 +2009,7 @@ void main() {
 		imageStore(dst, px, texelFetch(diffuse_tex, min(px * f.sizes.zw / pc.size.xy, f.sizes.zw - 1), 0));
 		return;
 	}
-	vec3 n = normalize(nr.xyz * 2.0 - 1.0);
+	vec3 n = view_normal(nr.xyz);
 	vec3 p = view_from_pixel(vec2(fp), depth, f.proj_info, f.clip.x, f.clip.y);
 	if (probe_overrides((f.view_to_world * vec4(p, 1.0)).xyz, 2)) {
 		imageStore(dst, px, vec4(0.0));
@@ -2317,7 +2322,7 @@ void main() {
 	}
 	vec3 p = view_from_pixel(vec2(fp), depth, f.proj_info, f.clip.x, f.clip.y);
 	vec4 nr = texelFetch(normal_tex, fp, 0);
-	vec3 n = normalize(nr.xyz * 2.0 - 1.0);
+	vec3 n = view_normal(nr.xyz);
 	float d = -p.z;
 
 	// Reflections: the half-size reflection texels on the same surface around this pixel, blurred more the rougher the
@@ -2340,7 +2345,7 @@ void main() {
 				if (tz <= 0.0) {
 					continue;
 				}
-				vec3 tn = normalize(texelFetch(normal_tex, frame_pixel(t, pc.out_size.zw), 0).xyz * 2.0 - 1.0);
+				vec3 tn = view_normal(texelFetch(normal_tex, frame_pixel(t, pc.out_size.zw), 0).xyz);
 				vec2 o = vec2(t) - rc;
 				float w = exp(-dot(o, o) / (2.0 * spread * spread)) * exp(-abs(tz - d) / (0.03 * d + 0.01)) * pow(max(dot(tn, n), 0.0), 32.0);
 				// Weighted down by brightness too: a lone bright texel among dim ones is a glint, not the surface.
@@ -2415,7 +2420,7 @@ void main() {
 			if (tz <= 0.0) {
 				continue;
 			}
-			vec3 tn = normalize(texelFetch(normal_tex, frame_pixel(t, f.sizes.zw), 0).xyz * 2.0 - 1.0);
+			vec3 tn = view_normal(texelFetch(normal_tex, frame_pixel(t, f.sizes.zw), 0).xyz);
 			vec2 o = vec2(t) - tc;
 			float w = exp(-dot(o, o) * 0.5) * exp(-abs(tz - d) / (0.03 * d + 0.01)) * pow(max(dot(tn, n), 0.0), 8.0);
 			sum += texelFetch(accum_tex, t, 0) * w;
@@ -2527,7 +2532,7 @@ void main() {
 		return;
 	}
 	vec3 pos = view_from_linear(fpc, z, f.proj_info);
-	vec3 n = normalize(nr.xyz * 2.0 - 1.0);
+	vec3 n = view_normal(nr.xyz);
 	const float k[3] = float[](0.375, 0.25, 0.0625);
 	vec4 sum = vec4(0.0);
 	float weights = 0.0;
@@ -2543,7 +2548,7 @@ void main() {
 			}
 			vec2 fq = vec2(frame_pixel(q, size));
 			vec4 nrq = texelFetch(normal_tex, ivec2(fq), 0);
-			vec3 nq = normalize(nrq.xyz * 2.0 - 1.0);
+			vec3 nq = view_normal(nrq.xyz);
 			float rq = clamp(decode_roughness(nrq.w), 0.0, 1.0);
 			float d2 = float(x * x + y * y) * float(pc.step.x * pc.step.x);
 			float plane = abs(dot(n, view_from_linear(fq, zq, f.proj_info) - pos));
@@ -2616,6 +2621,7 @@ struct FrameData {
 	int32_t debug_ray[4];
 	float clear_lo[4];
 	float clear_hi[4];
+	float head_to_view[16];
 };
 
 void projection_info(const Projection &p_projection, const Size2i &p_size, float *r_info) {
@@ -2960,6 +2966,8 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 	if (!buffers->has_texture(clustered_scope, normal_name)) {
 		return;
 	}
+	const RenderSceneDataRD *scene_rd = Object::cast_to<RenderSceneDataRD>(scene);
+	ERR_FAIL_NULL(scene_rd);
 	// Godot's GI step makes the GI buffers on its first run after the render buffers are (re)made, which is after this:
 	// left to it, they'd be made on a frame this didn't write them, and its own step is the do-nothing hook, so the
 	// surfaces would read a new texture never written (on Vulkan whatever its memory held: a frame of colored noise each
@@ -2980,16 +2988,28 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 			rbgi->using_half_size_gi = half;
 		}
 	}
+	// An XR camera renders its eyes as the layers of one frame: each eye is traced on its own slice.
+	frame++;
+	const uint32_t view_count = MIN(MAX(buffers->get_view_count(), 1u), 2u);
+	for (uint32_t view = 0; view < view_count; view++) {
+		_render_view(rd, s, p_render_data, buffers, scene_rd, view, view_count > 1);
+	}
+}
+
+void PhysXGIEffect::_render_view(RenderingDevice *rd, const Snapshot &s, const RenderData *p_render_data, RenderSceneBuffersRD *buffers, const RenderSceneDataRD *scene_rd, uint32_t p_view, bool p_stereo) {
+	static const StringName gi_scope = "rbgi", ambient_name = "ambient", reflection_name = "reflection";
+	static const StringName clustered_scope = "forward_clustered", normal_name = "normal_roughness";
 	const Size2i size = buffers->get_internal_size();
-	const RID ambient = buffers->get_texture(gi_scope, ambient_name);
-	const RID reflection = buffers->get_texture(gi_scope, reflection_name);
-	const RID normal = buffers->get_texture(clustered_scope, normal_name);
-	const RID depth = buffers->get_depth_texture();
-	RID color = buffers->get_internal_texture(); // still last frame's image: the opaque pass hasn't run yet
+	const RID ambient = p_stereo ? buffers->get_texture_slice(gi_scope, ambient_name, p_view, 0) : buffers->get_texture(gi_scope, ambient_name);
+	const RID reflection = p_stereo ? buffers->get_texture_slice(gi_scope, reflection_name, p_view, 0) : buffers->get_texture(gi_scope, reflection_name);
+	const RID normal = p_stereo ? buffers->get_texture_slice(clustered_scope, normal_name, p_view, 0) : buffers->get_texture(clustered_scope, normal_name);
+	const RID depth = p_stereo ? buffers->get_depth_texture(p_view) : buffers->get_depth_texture();
+	RID color = p_stereo ? buffers->get_internal_texture(p_view) : buffers->get_internal_texture(); // still last frame's image: the opaque pass hasn't run yet
 	const RD::TextureFormat out_format = rd->texture_get_format(ambient);
 	const Size2i out_size(out_format.width, out_format.height);
 	// This viewport's targets and history.
-	static const StringName view_scope = "pxtgi";
+	static const StringName view_scopes[2] = { "pxtgi", "pxtgi_right" };
+	const StringName &view_scope = view_scopes[p_view];
 	Ref<PhysXGIView> view = buffers->has_custom_data(view_scope) ? Ref<PhysXGIView>(buffers->get_custom_data(view_scope)) : Ref<PhysXGIView>();
 	if (view.is_null()) {
 		view.instantiate();
@@ -3016,12 +3036,23 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 		color = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 	}
 
-	const Transform3D cam_transform = scene->get_cam_transform();
+	Transform3D cam_transform = scene_rd->cam_transform;
 	// The raw projection, as Godot's own GI step uses it: get_cam_projection() already has the depth correction (and TAA
 	// jitter) applied, which the depth linearisation below doesn't expect.
-	const RenderSceneDataRD *scene_rd = Object::cast_to<RenderSceneDataRD>(scene);
-	ERR_FAIL_NULL(scene_rd);
-	const Projection projection = scene_rd->cam_projection;
+	Projection projection = scene_rd->cam_projection;
+	Basis head_to_view;
+	if (p_stereo) {
+		// Godot has the eye's projection only with the way from the head to the eye already in it. Its rows are the eye's
+		// axes, seen from the head: taken out again, for a camera of its own like any other.
+		const Projection &from_head = scene_rd->view_projection[p_view];
+		auto row = [&](int r) { return Vector3(from_head.columns[0][r], from_head.columns[1][r], from_head.columns[2][r]); };
+		const Vector3 z = -row(3).normalized();
+		const Vector3 x = (row(0) - z * row(0).dot(z)).normalized();
+		const Transform3D eye(Basis(x, z.cross(x), z), scene_rd->view_eye_offset[p_view]);
+		cam_transform = cam_transform * eye;
+		projection = from_head * Projection(eye);
+		head_to_view = eye.basis.transposed();
+	}
 	if (v.have_history && (cam_transform != v.prev_cam_transform || projection != v.prev_projection)) {
 		unsettle();
 	}
@@ -3033,6 +3064,7 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 	RendererRD::MaterialStorage::store_transform(cam_transform, data.view_to_world);
 	RendererRD::MaterialStorage::store_transform(cam_transform.affine_inverse(), data.world_to_view);
 	RendererRD::MaterialStorage::store_transform(v.prev_cam_transform.affine_inverse(), data.world_to_prev_view);
+	RendererRD::MaterialStorage::store_transform(Transform3D(head_to_view, Vector3()), data.head_to_view);
 	projection_info(projection, size, data.proj_info);
 	projection_info(v.prev_projection, size, data.prev_proj_info);
 	data.clip[0] = projection.get_z_near();
@@ -3043,7 +3075,7 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 	data.sizes[1] = size.y;
 	data.sizes[2] = v.trace_size.x;
 	data.sizes[3] = v.trace_size.y;
-	data.misc[0] = (float)(frame++ % 4096);
+	data.misc[0] = (float)((frame - 1) % 4096);
 	data.misc[1] = s.max_distance;
 	data.misc[2] = s.intensity;
 	data.misc[3] = (float)s.debug;
@@ -3227,11 +3259,11 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 	data.clear_lo[3] = s.has_clear_glow ? 1.0f : 0.0f;
 	data.probes[0] = s.probe_count;
 	data.probes[1] = s.emissive_candidates;
-	if (s.debug_view == 3) {
+	if (s.debug_view == 3 && p_view == 0) {
 		data.debug_ray[3] = 1;
 		rd->buffer_clear(stats_buffer, 0, STAT_COUNT * sizeof(uint32_t));
 	}
-	if (s.debug_view == 1) {
+	if (s.debug_view == 1 && p_view == 0) {
 		data.debug_ray[0] = CLAMP(int(s.debug_point.x * v.trace_size.x), 0, v.trace_size.x - 1);
 		data.debug_ray[1] = CLAMP(int(s.debug_point.y * v.trace_size.y), 0, v.trace_size.y - 1);
 		data.debug_ray[2] = 1;
@@ -3321,12 +3353,12 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 	const int prev = v.current;
 	v.current = 1 - v.current;
 
-	if (s.multi_bounce && s.primitive_count > 0) {
+	if (p_view == 0 && s.multi_bounce && s.primitive_count > 0) {
 		_dispatch(rd, PASS_CACHE, { sampled(0, nearest_sampler, depth), sampled(2, linear_sampler, color), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, primitive_buffer), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, node_buffer), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 6, cache_keys), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, cache_cells), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 10, geometry_buffer), sampled(11, linear_sampler, sky_map) }, Size2i(CACHE_ROW, CACHE_SLOTS / CACHE_ROW / 4), nullptr, 0);
 	}
 	_dispatch(rd, PASS_TRACE, { sampled(0, nearest_sampler, depth), sampled(1, nearest_sampler, normal), sampled(2, linear_sampler, color), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 3, v.trace), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, primitive_buffer), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 5, node_buffer), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 6, cache_keys), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 7, cache_cells), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 10, geometry_buffer), sampled(11, linear_sampler, sky_map), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 13, debug_buffer), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 16, stats_buffer), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 14, v.light_slope_trace), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 15, v.rays_trace) }, v.trace_size, nullptr, 0);
 	// The debug views: read back here (stalling for the GPU: only while one is on). The cache's cells only now and then.
-	if (s.debug_view == 1) {
+	if (s.debug_view == 1 && p_view == 0) {
 		_read_debug_rays(rd, cam_transform);
 	} else if (s.debug_view == 2 && frame - debug_cells_read >= 15) {
 		debug_cells_read = frame;
@@ -3394,7 +3426,7 @@ void PhysXGIEffect::_render(int p_callback_type, const RenderData *p_render_data
 
 	int32_t out[4] = { out_size.x, out_size.y, v.reflect_size.x, v.reflect_size.y };
 	_dispatch(rd, PASS_RESOLVE, { sampled(0, nearest_sampler, light_in), sampled(1, nearest_sampler, v.accum_depth[v.current]), sampled(2, nearest_sampler, depth), sampled(3, nearest_sampler, normal), sampled(6, linear_sampler, color), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, ambient), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 5, reflection), sampled(7, nearest_sampler, reflections), sampled(8, nearest_sampler, v.reflect_depth[v.current]), sampled(12, mip_sampler, probe_atlas), RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 16, stats_buffer), sampled(13, nearest_sampler, light_slope_in), sampled(14, nearest_sampler, hit_slope_in) }, out_size, out, sizeof(out));
-	if (s.debug_view == 3) {
+	if (s.debug_view == 3 && p_view == 0) {
 		const Vector<uint8_t> bytes = rd->buffer_get_data(stats_buffer);
 		if (bytes.size() >= STAT_COUNT * (int)sizeof(uint32_t)) {
 			MutexLock lock(mutex);

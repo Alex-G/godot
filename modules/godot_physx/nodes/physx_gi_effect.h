@@ -44,6 +44,8 @@
 class Camera3D;
 class World3D;
 class RenderData;
+class RenderSceneBuffersRD;
+class RenderSceneDataRD;
 
 // One viewport's GI targets and history, kept on its render buffers (and freed with them): each viewport of the world
 // (a minimap, a camera feed, split screen) keeps its own, rather than all of them sharing one and wiping it.
@@ -286,6 +288,7 @@ private:
 	bool _ensure(RenderingDevice *p_rd);
 	void _dispatch(RenderingDevice *p_rd, int p_pass, const Vector<RD::Uniform> &p_uniforms, const Size2i &p_size, const void *p_push, uint32_t p_push_size);
 	void _render(int p_callback_type, const RenderData *p_render_data);
+	void _render_view(RenderingDevice *rd, const Snapshot &s, const RenderData *p_render_data, RenderSceneBuffersRD *buffers, const RenderSceneDataRD *scene_rd, uint32_t p_view, bool p_stereo);
 
 protected:
 	static void _bind_methods() {}

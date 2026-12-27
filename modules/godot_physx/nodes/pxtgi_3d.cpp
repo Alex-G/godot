@@ -2881,6 +2881,7 @@ void PXTGI3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_debug_point"), &PXTGI3D::get_debug_point);
 	ClassDB::bind_method(D_METHOD("get_debug_rays"), &PXTGI3D::get_debug_rays);
 	ClassDB::bind_method(D_METHOD("reset_history", "cache"), &PXTGI3D::reset_history, DEFVAL(false));
+	ClassDB::bind_static_method("PXTGI3D", D_METHOD("is_stereo_supported"), &PXTGI3D::is_stereo_supported);
 	ClassDB::bind_method(D_METHOD("get_debug_stats"), &PXTGI3D::get_debug_stats);
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "intensity", PROPERTY_HINT_RANGE, "0,4,0.01,or_greater"), "set_intensity", "get_intensity");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "max_distance", PROPERTY_HINT_RANGE, "0.1,20,0.1,or_greater"), "set_max_distance", "get_max_distance");

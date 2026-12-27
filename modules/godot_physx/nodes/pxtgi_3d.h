@@ -286,5 +286,6 @@ public:
 	Vector2 get_debug_point() const { return debug_point; }
 	TypedArray<Dictionary> get_debug_rays() const;
 	void reset_history(bool p_cache = false);
+	static bool is_stereo_supported() { return true; }
 	Dictionary get_debug_stats() const;
 };

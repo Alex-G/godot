@@ -30,6 +30,12 @@
 				With [member debug_view] on Stats, the latest frame's counters over the whole view: [code]rays[/code] and [code]ray_hit_fraction[/code] (this frame's rays and the share that hit something), [code]nan_texels[/code] (texels whose result was discarded), [code]texels[/code], [code]fresh_hit_fraction[/code] and [code]accum_hit_fraction[/code] (the mean hit fraction of this frame's rays and of the accumulated result), [code]history_texels[/code] and [code]history_hit_fraction[/code] (those with history, before this frame's blend), [code]fresh_light[/code] and [code]accum_light[/code] (mean brightness of the hits' light), [code]fresh_texels_missing[/code] and [code]accum_texels_missing[/code] (texels below a full hit fraction), [code]pixels[/code], [code]resolved_hit_fraction[/code] and [code]resolved_pixels_missing[/code] (what's handed to the surfaces). Where rays miss, the environment's ambient light takes their share.
 			</description>
 		</method>
+		<method name="is_stereo_supported" qualifiers="static">
+			<return type="bool" />
+			<description>
+				Whether an XR camera is lit as well, each eye with rays and a history of its own (twice the pixels, so about twice the cost). A game that also runs on versions without this method can ask [method ClassDB.class_has_method] for it.
+			</description>
+		</method>
 		<method name="reset_history">
 			<return type="void" />
 			<param index="0" name="cache" type="bool" default="false" />
