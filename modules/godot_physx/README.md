@@ -2031,9 +2031,8 @@ For deterministic lockstep multiplayer, use the Jolt backend.
     falls behind game time (at 8 fps on a low-end tablet, about a third as
     fast);
   - Flow doesn't build on macOS.
-- **XR (stereo):** `PXTGI3D` doesn't work in a stereo viewport yet: it prints
-  errors there and adds no light
-  ([#30](https://github.com/uno1982/godot/issues/30)). The light shafts, lens
+- **XR (stereo):** `PXTGI3D` lights both eyes in this branch
+  ([#30](https://github.com/uno1982/godot/issues/30) is about the one it is made from). The light shafts, lens
   effects, Flow gas, screen-space fluid surface and Screen Space hair are per
   eye. `PhysXMirror3D` shows both eyes the same view, and the sky's volumetric
   clouds and their shadows have only had a quick check in XR.
