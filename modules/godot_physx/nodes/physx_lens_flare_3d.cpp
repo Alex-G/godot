@@ -75,7 +75,7 @@ void PhysXLensFlare3D::_publish() {
 	s.threshold_range = look->get_threshold_range();
 	s.ghost_intensity = look->get_ghost_intensity();
 	s.ghost_chroma_shift = look->get_ghost_chroma_shift();
-	// A ghost is a colour and a scale; one without the other isn't drawn.
+	// A ghost is a color and a scale; one without the other isn't drawn.
 	const PackedColorArray colors = look->get_ghost_colors();
 	const PackedFloat32Array scales = look->get_ghost_scales();
 	s.ghost_count = MIN(MIN(colors.size(), scales.size()), (int64_t)PhysXLensFlareEffect::MAX_GHOSTS);
@@ -92,6 +92,7 @@ void PhysXLensFlare3D::_publish() {
 	// twilight). One not on a light is always preferred.
 	const Light3D *light = Object::cast_to<Light3D>(get_parent());
 	s.priority = light != nullptr ? PhysXSkyAtmosphere3D::get_clear_sky_energy(light) : 1e9f;
+	s.world = attached_world;
 	PhysXLensFlareEffect::set_flare(get_instance_id(), s);
 }
 

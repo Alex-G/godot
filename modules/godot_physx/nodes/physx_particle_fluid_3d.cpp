@@ -394,7 +394,7 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 			struct Closest {
 				bool operator()(const AutoCand &a, const AutoCand &b) const { return a.dist2 < b.dist2; }
 			};
-			const Vector3 dcentre = get_global_transform().origin;
+			const Vector3 dcenter = get_global_transform().origin;
 			LocalVector<AutoCand> acands;
 			for (int h = 0; h < hits; h++) {
 				Node3D *n = Object::cast_to<Node3D>(res[h].get_collider());
@@ -420,7 +420,7 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 					const Vector3 *prev = _mpm_prev_pos.getptr(n->get_instance_id());
 					c.velocity = prev ? (c.position - *prev) / (float)p_delta : Vector3();
 				}
-				acands.push_back(AutoCand{ c, n, (float)(c.position - dcentre).length_squared() });
+				acands.push_back(AutoCand{ c, n, (float)(c.position - dcenter).length_squared() });
 			}
 			acands.sort_custom<Closest>();
 			const int take = MIN((int)acands.size(), COLLIDER_BUDGET - (int)cols.size());
@@ -436,7 +436,7 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 	// Debris chunks: keep only those overlapping the fluid domain, nearest first.
 	if (!chunk_emitters.is_empty() && (int)cols.size() < COLLIDER_BUDGET) {
 		const Transform3D dxf = get_global_transform();
-		const Vector3 dcentre = dxf.origin;
+		const Vector3 dcenter = dxf.origin;
 		const Vector3 dhalf = mpm_domain_size * 0.5f + Vector3(0.25f, 0.25f, 0.25f);
 
 		struct Cand {
@@ -453,7 +453,7 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 		for (PhysXChunkEmitter3D *ce : chunk_emitters) {
 			ce->get_active_chunk_bodies(bodies);
 			for (const PhysXChunkEmitter3D::ChunkBody &b : bodies) {
-				const Vector3 rel = b.xform.origin - dcentre;
+				const Vector3 rel = b.xform.origin - dcenter;
 				const float reach = b.half_extents.length();
 				if (Math::abs(rel.x) > dhalf.x + reach || Math::abs(rel.y) > dhalf.y + reach || Math::abs(rel.z) > dhalf.z + reach) {
 					continue;
@@ -490,26 +490,61 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 	}
 
 	LocalVector<Vector3> impulses;
+	uint64_t impulse_serial = 0;
 	// Granular runs async (visuals a frame late, GPU overlapped); fluid syncs so
 	// its coupling reaction stays in phase with the rigid bodies.
-	mpm->step(p_delta, cols, &impulses, want_surface, _is_granular());
+	const uint64_t serial = mpm->step(p_delta, cols, &impulses, want_surface, _is_granular(), &impulse_serial);
+	if (serial != 0) {
+		MPMStepTargets step_targets;
+		step_targets.serial = serial;
+		step_targets.targets.resize(col_src.size());
+		for (uint32_t i = 0; i < col_src.size(); i++) {
+			MPMImpulseTarget &t = step_targets.targets[i];
+			if (col_src[i].chunk_emitter != nullptr) {
+				t.chunk_emitter = col_src[i].chunk_emitter->get_instance_id();
+				t.chunk_index = col_src[i].chunk_index;
+				t.chunk_mass = MAX(cols[i].extents.x * cols[i].extents.y * cols[i].extents.z * 8.0f * 1200.0f, 0.001f);
+			} else if (col_src[i].node != nullptr) {
+				t.node = col_src[i].node->get_instance_id();
+			}
+		}
+		_mpm_in_flight.push_back(step_targets);
+	}
+
+	// The impulses belong to an earlier step: find what it was fed. Older steps' impulses never come (each
+	// readback replaces the last), so drop them; keep a few in case a step had no colliders to read back.
+	const LocalVector<MPMImpulseTarget> *targets = nullptr;
+	if (!impulses.is_empty()) {
+		while (!_mpm_in_flight.is_empty() && _mpm_in_flight[0].serial < impulse_serial) {
+			_mpm_in_flight.remove_at(0);
+		}
+		if (!_mpm_in_flight.is_empty() && _mpm_in_flight[0].serial == impulse_serial) {
+			targets = &_mpm_in_flight[0].targets;
+		}
+	}
+	while (_mpm_in_flight.size() > 8) {
+		_mpm_in_flight.remove_at(0);
+	}
 
 	// Reaction: push the coupled bodies back with the fluid's impulse. Clamp to a
 	// sane per-frame velocity change so a solver blow-up can't launch anything
 	// across the level.
-	for (uint32_t i = 0; i < impulses.size() && i < col_src.size(); i++) {
-		const ColliderSource &src = col_src[i];
-		if (src.chunk_emitter != nullptr) {
+	for (uint32_t i = 0; targets != nullptr && i < impulses.size() && i < targets->size(); i++) {
+		const MPMImpulseTarget &src = (*targets)[i];
+		if (src.chunk_emitter.is_valid()) {
+			PhysXChunkEmitter3D *emitter = Object::cast_to<PhysXChunkEmitter3D>(ObjectDB::get_instance(src.chunk_emitter));
+			if (emitter == nullptr) {
+				continue;
+			}
 			Vector3 imp = impulses[i];
-			const float m = MAX(cols[i].extents.x * cols[i].extents.y * cols[i].extents.z * 8.0f * 1200.0f, 0.001f);
-			const float cap = m * 20.0f;
+			const float cap = src.chunk_mass * 20.0f;
 			if (imp.length() > cap) {
 				imp = imp.normalized() * cap;
 			}
-			src.chunk_emitter->apply_chunk_impulse(src.chunk_index, imp);
+			emitter->apply_chunk_impulse(src.chunk_index, imp);
 			continue;
 		}
-		RigidBody3D *rb = Object::cast_to<RigidBody3D>(src.node);
+		RigidBody3D *rb = Object::cast_to<RigidBody3D>(ObjectDB::get_instance(src.node));
 		if (rb == nullptr || rb->is_freeze_enabled()) {
 			continue;
 		}
@@ -605,6 +640,47 @@ void PhysXParticleFluid3D::_mpm_step(double p_delta) {
 	rs->multimesh_set_visible_instances(multimesh, n);
 }
 
+// The MPM path's isosurface mesh: a marching-tetrahedra mesh over the solver's density grid, drawn with a
+// translucent water material (the particle MultiMesh stays hidden). Made or freed to match the render mode: a
+// mode switch doesn't rebuild an MPM fluid, so a mesh left behind would stay on screen, frozen, over the new mode.
+void PhysXParticleFluid3D::_mpm_sync_surface_mesh() {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (!_iso() || _is_granular()) {
+		if (array_mesh_instance.is_valid()) {
+			rs->free_rid(array_mesh_instance);
+			array_mesh_instance = RID();
+		}
+		if (array_mesh.is_valid()) {
+			rs->free_rid(array_mesh);
+			array_mesh = RID();
+		}
+		return;
+	}
+	if (array_mesh.is_valid() || !is_inside_tree()) {
+		return;
+	}
+	array_mesh = rs->mesh_create();
+	if (water_material.is_null()) {
+		Ref<StandardMaterial3D> m;
+		m.instantiate();
+		m->set_albedo(Color(0.12, 0.42, 0.62, 0.6));
+		m->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+		m->set_metallic(0.1);
+		m->set_roughness(0.06);
+		m->set_feature(BaseMaterial3D::FEATURE_REFRACTION, true);
+		m->set_refraction(0.05);
+		// Marching-tetrahedra output is not guaranteed watertight; render
+		// both sides so a stray inward-facing triangle does not read as a
+		// hole, and so the surface is still there when viewed from under.
+		m->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+		water_material = m;
+	}
+	array_mesh_instance = rs->instance_create2(array_mesh, get_world_3d()->get_scenario());
+	rs->instance_set_transform(array_mesh_instance, Transform3D());
+	rs->instance_set_custom_aabb(array_mesh_instance, AABB(Vector3(-100000, -100000, -100000), Vector3(200000, 200000, 200000)));
+	_apply_gi_mode(array_mesh_instance);
+}
+
 void PhysXParticleFluid3D::_make_fluid() {
 	if (multimesh.is_valid()) {
 		return;
@@ -647,32 +723,10 @@ void PhysXParticleFluid3D::_make_fluid() {
 		rs->instance_geometry_set_material_override(particle_instance, particle_override_mat.is_valid() ? particle_override_mat->get_rid() : RID());
 		_apply_gi_mode(particle_instance);
 
-		if (_iso()) {
-			// Marching-tetrahedra mesh over the solver's density grid, drawn with a
-			// translucent water material. The particle MultiMesh stays hidden.
-			array_mesh = rs->mesh_create();
-			if (water_material.is_null()) {
-				Ref<StandardMaterial3D> m;
-				m.instantiate();
-				m->set_albedo(Color(0.12, 0.42, 0.62, 0.6));
-				m->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
-				m->set_metallic(0.1);
-				m->set_roughness(0.06);
-				m->set_feature(BaseMaterial3D::FEATURE_REFRACTION, true);
-				m->set_refraction(0.05);
-				// Marching-tetrahedra output is not guaranteed watertight; render
-				// both sides so a stray inward-facing triangle does not read as a
-				// hole, and so the surface is still there when viewed from under.
-				m->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
-				water_material = m;
-			}
-			array_mesh_instance = rs->instance_create2(array_mesh, get_world_3d()->get_scenario());
-			rs->instance_set_transform(array_mesh_instance, Transform3D());
-			rs->instance_set_custom_aabb(array_mesh_instance, AABB(Vector3(-100000, -100000, -100000), Vector3(200000, 200000, 200000)));
-			_apply_gi_mode(array_mesh_instance);
-		}
+		_mpm_sync_surface_mesh();
 
 		mpm = memnew(MPMFluidSolver);
+		_mpm_in_flight.clear(); // serials start over with the new solver
 		if (!mpm->has_device()) {
 			WARN_PRINT_ONCE("PhysXParticleFluid3D: the MPM compute solver could not start (no RenderingDevice / compute support).");
 		}
@@ -1887,10 +1941,10 @@ void PhysXParticleFluid3D::_screen_space_publish(const float *p_transforms, int 
 	if (mat.is_valid()) {
 		const Color albedo = mat->get_albedo().srgb_to_linear();
 		// What's behind shows through as it does through the same material on a
-		// mesh: mixed with the fluid's own lit colour, not filtered by it.
+		// mesh: mixed with the fluid's own lit color, not filtered by it.
 		s.absorption = Color(0, 0, 0);
 		s.metallic = CLAMP((float)mat->get_metallic(), 0.0f, 1.0f);
-		// Alpha: how fast the fluid turns into its own lit colour -- 5 cm of
+		// Alpha: how fast the fluid turns into its own lit color -- 5 cm of
 		// fluid reaches the material's alpha; an opaque material, at once.
 		const float a = mat->get_transparency() == BaseMaterial3D::TRANSPARENCY_DISABLED ? 1.0f : CLAMP((float)mat->get_albedo().a, 0.0f, 0.999f);
 		s.surface = Color(albedo.r, albedo.g, albedo.b, a >= 0.999f ? 1000.0f : -Math::log(1.0f - a) / 0.05f);
@@ -1909,6 +1963,7 @@ void PhysXParticleFluid3D::_screen_space_publish(const float *p_transforms, int 
 	s.fade_thickness = MAX(radius * 3.0f, 0.0001f);
 	s.resolution_divisor = screen_space_resolution == SCREEN_SPACE_RESOLUTION_FULL ? 1 : (screen_space_resolution == SCREEN_SPACE_RESOLUTION_HALF ? 2 : 4);
 	s.center = get_global_position();
+	s.world = screen_space_world;
 	PhysXFluidRenderEffect::set_fluid(get_instance_id(), s);
 }
 
@@ -1943,6 +1998,9 @@ void PhysXParticleFluid3D::_set_screen_space(bool p_enabled) {
 			}
 		}
 	}
+	if (mpm != nullptr) {
+		_mpm_sync_surface_mesh();
+	}
 }
 
 void PhysXParticleFluid3D::set_surface_mesh(bool p_enabled) {
@@ -1960,6 +2018,9 @@ void PhysXParticleFluid3D::set_surface_mesh(bool p_enabled) {
 				spawn();
 			}
 		}
+	}
+	if (mpm != nullptr) {
+		_mpm_sync_surface_mesh();
 	}
 	update_configuration_warnings();
 }
@@ -2021,7 +2082,7 @@ PackedStringArray PhysXParticleFluid3D::get_configuration_warnings() const {
 	const bool on_mpm = _resolved_solver() == SOLVER_MPM;
 
 	if (screen_space && get_material_override().is_valid() && Object::cast_to<BaseMaterial3D>(get_material_override().ptr()) == nullptr) {
-		warnings.push_back(RTR("Screen space reads a StandardMaterial3D's colour, transparency, roughness, refraction and emission; this material override isn't one, so the Screen Space settings are used instead."));
+		warnings.push_back(RTR("Screen space reads a StandardMaterial3D's color, transparency, roughness, refraction and emission; this material override isn't one, so the Screen Space settings are used instead."));
 	}
 	const String engine = GLOBAL_GET("physics/3d/physics_engine");
 	if (!on_mpm && engine != "PhysX" && engine != "DEFAULT") {

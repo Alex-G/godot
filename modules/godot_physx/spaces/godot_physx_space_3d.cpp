@@ -51,6 +51,8 @@
 
 #include <PxPhysicsAPI.h>
 
+#include <utility>
+
 using namespace physx;
 
 namespace {
@@ -200,8 +202,8 @@ public:
 			// (PhysX does not report trigger-trigger pairs).
 			GodotPhysXArea3D *area = static_cast<GodotPhysXArea3D *>(tp.triggerActor->userData);
 			GodotPhysXBody3D *body = static_cast<GodotPhysXBody3D *>(tp.otherActor->userData);
-			// Not vehicles yet: an area would also apply its gravity and damping to the stand-in body.
-			if (!area || !body || body->is_vehicle_proxy()) {
+			// A vehicle is its stand-in body here (GodotPhysXBody3D::set_vehicle_actor()).
+			if (!area || !body) {
 				continue;
 			}
 			const bool entered = tp.status & PxPairFlag::eNOTIFY_TOUCH_FOUND;
@@ -321,6 +323,45 @@ void GodotPhysXSpace3D::hold_actor_materials(PxRigidActor *p_actor) {
 				defer_material_release(m);
 			}
 		}
+	}
+}
+
+void GodotPhysXSpace3D::detach_all() {
+	// Copied first: leaving takes each one out of these sets.
+	LocalVector<GodotPhysXSoftBody3D *> leaving_soft_bodies;
+	for (GodotPhysXSoftBody3D *sb : soft_bodies) {
+		leaving_soft_bodies.push_back(sb);
+	}
+	for (GodotPhysXSoftBody3D *sb : leaving_soft_bodies) {
+		sb->set_space(nullptr);
+	}
+	LocalVector<GodotPhysXCloth3D *> leaving_cloths;
+	for (GodotPhysXCloth3D *cloth : cloths) {
+		leaving_cloths.push_back(cloth);
+	}
+	for (GodotPhysXCloth3D *cloth : leaving_cloths) {
+		cloth->set_space(nullptr);
+	}
+	LocalVector<GodotPhysXParticleFluid3D *> leaving_fluids;
+	for (GodotPhysXParticleFluid3D *fluid : fluids) {
+		leaving_fluids.push_back(fluid);
+	}
+	for (GodotPhysXParticleFluid3D *fluid : leaving_fluids) {
+		fluid->set_space(nullptr);
+	}
+	LocalVector<GodotPhysXBody3D *> leaving_bodies;
+	for (GodotPhysXBody3D *body : bodies) {
+		leaving_bodies.push_back(body);
+	}
+	for (GodotPhysXBody3D *body : leaving_bodies) {
+		body->set_space(nullptr);
+	}
+	LocalVector<GodotPhysXArea3D *> leaving_areas;
+	for (GodotPhysXArea3D *area : areas) {
+		leaving_areas.push_back(area);
+	}
+	for (GodotPhysXArea3D *area : leaving_areas) {
+		area->set_space(nullptr);
 	}
 }
 
@@ -526,6 +567,17 @@ void GodotPhysXSpace3D::body_removed_from_areas(GodotPhysXBody3D *p_body) {
 	for (GodotPhysXArea3D *area : areas) {
 		area->body_removed(p_body);
 	}
+	area_forces_dirty = true;
+}
+
+void GodotPhysXSpace3D::vehicle_proxy_gone(GodotPhysXBody3D *p_body) {
+	for (GodotPhysXArea3D *area : areas) {
+		area->body_actor_gone(p_body);
+		area->body_removed(p_body);
+	}
+	area_force_bodies.erase(p_body);
+	area_damped_bodies.erase(p_body);
+	area_forces_dirty = true;
 }
 
 void GodotPhysXSpace3D::update_area_role(GodotPhysXArea3D *p_area) {
@@ -542,6 +594,7 @@ void GodotPhysXSpace3D::update_area_role(GodotPhysXArea3D *p_area) {
 	} else {
 		override_areas.erase(p_area);
 	}
+	area_forces_dirty = true;
 }
 
 void GodotPhysXSpace3D::register_area(GodotPhysXArea3D *p_area) {
@@ -559,6 +612,7 @@ void GodotPhysXSpace3D::unregister_area(GodotPhysXArea3D *p_area) {
 	areas.erase(p_area);
 	monitoring_areas.erase(p_area);
 	override_areas.erase(p_area);
+	area_forces_dirty = true;
 	area_by_rid.erase(p_area->get_self());
 	if (p_area->poll_tree_id.is_valid()) {
 		area_poll_tree.remove(p_area->poll_tree_id);
@@ -678,30 +732,71 @@ void GodotPhysXSpace3D::set_default_damping(real_t p_linear, real_t p_angular) {
 	}
 }
 
-void GodotPhysXSpace3D::_apply_area_overrides() {
-	// Gather, per body, the areas that impose a gravity/damp/wind override.
-	HashMap<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> affected;
+void GodotPhysXSpace3D::_rebuild_area_force_bodies() {
+	area_forces_dirty = false;
+	HashMap<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> before = std::move(area_force_bodies);
+	area_force_bodies.clear();
 	for (GodotPhysXArea3D *area : override_areas) {
 		if (!area->has_force_override()) {
 			continue;
 		}
 		for (const KeyValue<GodotPhysXBody3D *, uint32_t> &E : area->get_overlapping_bodies()) {
-			GodotPhysXBody3D *body = E.key;
+			area_force_bodies[E.key].push_back(area);
+		}
+	}
+	for (KeyValue<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> &E : area_force_bodies) {
+		E.value.sort_custom<AreaPriorityCompare>();
+	}
+	// A body whose areas changed wakes (as on Jolt): one asleep when an area came or went must feel the new gravity.
+	for (const KeyValue<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> &E : area_force_bodies) {
+		HashMap<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>>::ConstIterator it = before.find(E.key);
+		bool same = it && it->value.size() == E.value.size();
+		for (uint32_t i = 0; same && i < E.value.size(); i++) {
+			same = it->value[i] == E.value[i];
+		}
+		if (!same) {
+			E.key->set_sleep_state(false);
+		}
+	}
+	for (const KeyValue<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> &E : before) {
+		if (!area_force_bodies.has(E.key)) {
+			E.key->set_sleep_state(false);
+			E.key->set_area_forces(false); // (a vehicle: back to the space's gravity)
+		}
+	}
+	// Bodies that left every overriding area go back to the defaults.
+	for (GodotPhysXBody3D *body : area_damped_bodies) {
+		if (!area_force_bodies.has(body)) {
+			body->set_area_damping(default_linear_damp, default_angular_damp);
+		}
+	}
+	area_damped_bodies.clear();
+	for (const KeyValue<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> &E : area_force_bodies) {
+		area_damped_bodies.insert(E.key);
+	}
+}
+
+void GodotPhysXSpace3D::_apply_area_overrides() {
+	if (area_forces_dirty) {
+		_rebuild_area_force_bodies();
+	}
+
+	for (const KeyValue<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> &E : area_force_bodies) {
+		GodotPhysXBody3D *body = E.key;
+		const bool vehicle = body->is_vehicle_proxy();
+		if (!vehicle) {
+			// A sleeping body is left alone (its damping was set while it was awake): it can stay asleep.
+			if (body->is_sleeping()) {
+				continue;
+			}
 			if (body->get_mode() != PS3DE::BODY_MODE_RIGID && body->get_mode() != PS3DE::BODY_MODE_RIGID_LINEAR) {
 				continue;
 			}
 			if (body->is_omitting_force_integration()) {
 				continue; // the node's own callback is the only force source
 			}
-			affected[body].push_back(area);
 		}
-	}
-
-	HashSet<GodotPhysXBody3D *> damped_now;
-	for (KeyValue<GodotPhysXBody3D *, LocalVector<GodotPhysXArea3D *>> &E : affected) {
-		GodotPhysXBody3D *body = E.key;
-		LocalVector<GodotPhysXArea3D *> &list = E.value;
-		list.sort_custom<AreaPriorityCompare>();
+		const LocalVector<GodotPhysXArea3D *> &list = E.value;
 
 		const Vector3 pos = body->get_transform().origin;
 		const real_t mass = MAX(body->get_mass(), (real_t)0.0001);
@@ -753,31 +848,26 @@ void GodotPhysXSpace3D::_apply_area_overrides() {
 			wind += area->wind_at(pos);
 		}
 
+		if (vehicle) {
+			// A vehicle applies its gravity and wind itself, and keeps its own damping (its handling is tuned).
+			body->set_area_forces(true, grav, wind);
+			continue;
+		}
+
 		// Gravity delta relative to what the scene already gives the body (the
 		// world default, or nothing at gravity_scale 0), times its gravity
 		// scale, plus wind, as a force; the damping goes to the body's own
 		// solver damping, combined with its own per its modes.
 		const Vector3 builtin = gravity_scale == 0.0 ? Vector3() : gravity;
-		const Vector3 force = (grav * gravity_scale - builtin) * mass + wind;
-		if (!force.is_zero_approx()) {
-			body->apply_central_force(force);
-		}
+		body->apply_gravity_delta((grav * gravity_scale - builtin) * mass + wind);
 		body->set_area_damping(lin_damp, ang_damp);
-		damped_now.insert(body);
 	}
 	// gravity_scale other than 0 / 1 outside any overriding area: the rest of the scaled world gravity.
 	for (GodotPhysXBody3D *body : gravity_scaled_bodies) {
-		if (!affected.has(body)) {
+		if (!area_force_bodies.has(body)) {
 			body->apply_gravity_delta(gravity * (body->get_gravity_scale() - 1.0) * MAX(body->get_mass(), (real_t)0.0001));
 		}
 	}
-	// Bodies that left every overriding area go back to the defaults.
-	for (GodotPhysXBody3D *body : area_damped_bodies) {
-		if (!damped_now.has(body)) {
-			body->set_area_damping(default_linear_damp, default_angular_damp);
-		}
-	}
-	area_damped_bodies = damped_now;
 }
 
 void GodotPhysXSpace3D::call_queries() {
@@ -1115,6 +1205,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 	PxVec3 rec_point(0.0f);
 	const PxRigidActor *rec_actor = nullptr;
 	const PxShape *rec_shape = nullptr;
+	int rec_local = 0;
 
 	for (int iter = 0; iter < 4; iter++) {
 		PxVec3 iter_recover(0.0f);
@@ -1139,11 +1230,12 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 						rec_point = rh.block.position;
 						rec_actor = rh.block.actor;
 						rec_shape = rh.block.shape;
+						rec_local = i;
 					}
 				}
 				continue;
 			}
-			if (!sr || !sr->shape || !sr->shape->is_valid()) {
+			if (!sr || sr->disabled || !sr->shape || !sr->shape->is_valid()) {
 				continue;
 			}
 			const GodotPhysXShape3D::ScaledGeometry sg = sr->shape->scaled_geometry(motion_scale * sr->xform.basis.get_scale());
@@ -1170,6 +1262,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 						rec_point = pose.p;
 						rec_actor = h.actor;
 						rec_shape = h.shape;
+						rec_local = i;
 					}
 				}
 			}
@@ -1187,6 +1280,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 	const real_t motion_len = p_params.motion.length();
 	real_t safe_fraction = 1.0;
 	PxSweepHit best_hit;
+	int best_local = 0; // which of the body's shapes hit
 	bool has_hit = false;
 
 	// Extra depenetration from geometry that computePenetration() can't handle
@@ -1203,6 +1297,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 		bool resweep = false;
 		PxSweepHit resting_hit;
 		bool resting = false;
+		int resting_local = 0;
 		for (int pass = 0; pass < 2; pass++) {
 			if (pass == 1) {
 				if (!resweep) {
@@ -1211,6 +1306,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 				// The first sweep's floor, if it found nothing it was stopped by.
 				resting = has_hit && safe_fraction == (real_t)1.0;
 				resting_hit = best_hit;
+				resting_local = best_local;
 				safe_fraction = 1.0;
 				best_hit = PxSweepHit();
 				has_hit = false;
@@ -1239,12 +1335,13 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 							best_hit.normal = rh.block.normal;
 							best_hit.distance = rh.block.distance;
 							best_hit.faceIndex = rh.block.faceIndex;
+							best_local = i;
 							has_hit = true;
 						}
 					}
 					continue;
 				}
-				if (!sr || !sr->shape || !sr->shape->is_valid()) {
+				if (!sr || sr->disabled || !sr->shape || !sr->shape->is_valid()) {
 					continue;
 				}
 				const GodotPhysXShape3D::ScaledGeometry sg = sr->shape->scaled_geometry(motion_scale * sr->xform.basis.get_scale());
@@ -1364,10 +1461,12 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 						const bool leaving = hit.block.normal.dot(unit_dir) > 0.001f;
 						if (!pressed && !leaving && hit.block.normal.y > 0.3f && (!has_hit || safe_fraction > (real_t)0.0)) {
 							best_hit = hit.block;
+							best_local = i;
 							has_hit = true;
 						} else if (pressed) {
 							safe_fraction = 0.0;
 							best_hit = hit.block;
+							best_local = i;
 							has_hit = true;
 						}
 						continue;
@@ -1388,6 +1487,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 					if (frac < safe_fraction) {
 						safe_fraction = frac;
 						best_hit = hit.block;
+						best_local = i;
 						has_hit = true;
 					}
 				}
@@ -1395,6 +1495,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 		}
 		if (!has_hit && resting) {
 			best_hit = resting_hit;
+			best_local = resting_local;
 			has_hit = true;
 		}
 	}
@@ -1419,7 +1520,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 			c.collider = other ? other->get_self() : RID();
 			c.collider_id = other ? other->get_instance_id() : ObjectID();
 			c.collider_velocity = other ? other->get_velocity_at_position(c.position) : Vector3();
-			c.local_shape = 0;
+			c.local_shape = best_local;
 			c.collider_shape = best_hit.shape ? (int)reinterpret_cast<uintptr_t>(best_hit.shape->userData) : 0;
 			c.depth = margin;
 			r_result->collision_count = 1;
@@ -1432,7 +1533,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const PS3DT::
 			c.collider = other ? other->get_self() : RID();
 			c.collider_id = other ? other->get_instance_id() : ObjectID();
 			c.collider_velocity = other ? other->get_velocity_at_position(c.position) : Vector3();
-			c.local_shape = 0;
+			c.local_shape = rec_local;
 			c.collider_shape = rec_shape ? (int)reinterpret_cast<uintptr_t>(rec_shape->userData) : 0;
 			c.depth = rec_depth;
 			r_result->collision_count = 1;

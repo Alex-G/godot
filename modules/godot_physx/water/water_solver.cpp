@@ -30,6 +30,7 @@
 
 #include "water_solver.h"
 
+#include "../godot_physx_shader_parse.h"
 #include "water_blit_ocean.glsl.gen.h"
 #include "water_blit_ripple.glsl.gen.h"
 #include "water_caustics_map.glsl.gen.h"
@@ -111,7 +112,7 @@ void WaterSolverGPU::rt_compile(Ref<WaterSolverGPU> p_self) {
 	for (Entry &e : entries) {
 		Ref<RDShaderFile> sf;
 		sf.instantiate();
-		if (sf->parse_versions_from_text(e.src) != OK) {
+		if (physx_parse_shader(sf, e.src) != OK) {
 			ERR_PRINT("WaterSolver: a compute shader failed to compile.");
 			return;
 		}
@@ -129,7 +130,7 @@ void WaterSolverGPU::rt_compile(Ref<WaterSolverGPU> p_self) {
 	{
 		Ref<RDShaderFile> sf;
 		sf.instantiate();
-		if (sf->parse_versions_from_text(water_caustics_map_shader_glsl) != OK) {
+		if (physx_parse_shader(sf, water_caustics_map_shader_glsl) != OK) {
 			ERR_PRINT("WaterSolver: the caustics map shader failed to compile.");
 			return;
 		}
@@ -236,7 +237,7 @@ void WaterSolverGPU::_rt_build_buffers() {
 	const int on = ocean_grid_resolution;
 	const int ocells = on * on;
 	ocean_log2n = log2i(on);
-	// (The ocean clock survives a rebuild: the spectrum is a pure function of its settings, so a re-centre / resize
+	// (The ocean clock survives a rebuild: the spectrum is a pure function of its settings, so a re-center / resize
 	// with the same sea carries on seamlessly instead of every wave jumping back to t = 0.)
 	a_is_current = true;
 

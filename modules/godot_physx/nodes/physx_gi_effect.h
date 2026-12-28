@@ -74,6 +74,12 @@ public:
 	RID reflect_accum[2]; // half size: accumulated, ping-ponged
 	RID reflect_depth[2];
 	RID reflect_filtered[2]; // half size: the accumulated reflections after each filter pass (for the resolve only)
+	// Full size: the frame as it was before its transparent geometry, copied by PhysXGICaptureEffect; next frame's rays
+	// take the light at their hits from it. Godot's own image by then holds the transparent pass and what's drawn after
+	// it (a rain-on-the-lens overlay, lens dirt), which aren't in the depth the rays march: they'd be painted onto
+	// whatever is behind them.
+	RID opaque_image;
+	bool have_opaque_image = false; // copied since the targets were (re)made
 	Size2i reflect_size;
 	Size2i trace_size;
 	Size2i targets_for;
@@ -128,7 +134,7 @@ public:
 		uint64_t dynamic_version = 0;
 		Vector3 sun_direction; // toward the sun, world space
 		Color sun_color; // linear, times energy; black for none
-		// Omni lights: position and 1 / range; linear colour times energy, and the attenuation exponent.
+		// Omni lights: position and 1 / range; linear color times energy, and the attenuation exponent.
 		static constexpr int MAX_OMNIS = 8;
 		int omni_count = 0;
 		Vector3 omni_position[MAX_OMNIS];
@@ -309,8 +315,24 @@ public:
 	static void install(World3D *p_world, Camera3D *p_camera);
 
 	static Ref<PhysXGIEffect> get_shared();
+	// Installed with the shared effect, wherever it goes.
+	static Ref<CompositorEffect> get_shared_capture();
 	static void free_shared();
 
 	PhysXGIEffect();
 	~PhysXGIEffect();
+};
+
+// Copies a PXTGI viewport's image before its transparent pass (PhysXGIView::opaque_image), after every effect that draws
+// over opaque geometry (the sky's, the fluid, hair, Flow's gas in the scene).
+class PhysXGICaptureEffect : public CompositorEffect {
+	GDCLASS(PhysXGICaptureEffect, CompositorEffect);
+
+	void _render(int p_callback_type, const RenderData *p_render_data);
+
+protected:
+	static void _bind_methods() {}
+
+public:
+	PhysXGICaptureEffect();
 };

@@ -31,6 +31,7 @@
 #include "physx_lens_flare_effect.h"
 
 #include "../godot_physx_render_thread.h"
+#include "../godot_physx_shader_parse.h"
 #include "physx_compositor_effects.h"
 
 #include "core/object/callable_mp.h"
@@ -49,7 +50,7 @@ HashMap<ObjectID, int> PhysXLensFlareEffect::worlds;
 
 namespace {
 
-Ref<PhysXLensFlareEffect> shared_effect;
+HashMap<ObjectID, Ref<PhysXLensFlareEffect>> shared_effects; // per world, under the mutex (gas_backdrop reads it on the render thread)
 
 // Shared by every pass, spliced in at @PARAMS@ (a push constant).
 const char *PARAMS = R"(
@@ -152,7 +153,7 @@ vec3 edged(vec2 uv) {
 	return texture(src, uv).rgb * (e.x * e.y);
 }
 
-// The bright light at uv, red and blue from slightly larger / smaller copies about the center: the colour fringing
+// The bright light at uv, red and blue from slightly larger / smaller copies about the center: the color fringing
 // a real lens gives its reflections. Each channel fades by where it samples, so a shifted channel doesn't run into
 // the frame's edge.
 vec3 split(vec2 uv, float shift) {
@@ -167,7 +168,7 @@ void main() {
 	}
 	vec2 uv = (vec2(px) + 0.5) / vec2(p.size.xy);
 	vec2 aspect = vec2(p.misc.w, 1.0);
-	vec2 from_centre = uv - p.center.xy;
+	vec2 from_center = uv - p.center.xy;
 
 	// Each ghost: this pixel shows the bright light at its own offset from the center times the ghost's scale (a
 	// negative scale mirrors it through the center). A ghost drawn larger than the light spreads the same light over
@@ -176,16 +177,16 @@ void main() {
 	int count = int(p.ghost.z);
 	for (int i = 0; i < count; i++) {
 		float scale = g.scales[i / 4][i % 4];
-		ghosts += split(from_centre * scale + p.center.xy, p.ghost.y) * g.colors[i].rgb * min(scale * scale, 1.0);
+		ghosts += split(from_center * scale + p.center.xy, p.ghost.y) * g.colors[i].rgb * min(scale * scale, 1.0);
 	}
 
 	// The halo: a ring around the center, the bright light a fixed step from each pixel toward the center, so a light
 	// draws an arc on the far side of the ring. Compression bends the screen like a fisheye first (the ring rounds out
 	// near the edges); the mask keeps it to the outer part of the screen. A light's halo spreads it around a whole
 	// ring, much thinner than a ghost: a tenth of the light at intensity 1.
-	float r = length(from_centre * aspect);
-	vec2 bent = from_centre / (1.0 + p.halo.w * r);
-	vec2 inward = r > 1e-4 ? -normalize(from_centre * aspect) / aspect : vec2(0.0);
+	float r = length(from_center * aspect);
+	vec2 bent = from_center / (1.0 + p.halo.w * r);
+	vec2 inward = r > 1e-4 ? -normalize(from_center * aspect) / aspect : vec2(0.0);
 	vec2 at = bent + inward * p.halo.y * 0.5 + p.center.xy;
 	float ring = smoothstep(p.halo.z, 1.0, clamp(r / (0.5 * p.misc.w), 0.0, 1.0) * 0.5 + 0.5);
 	vec3 halo = split(at, p.color.a) * ring * (0.1 * p.halo.x);
@@ -259,24 +260,43 @@ void PhysXLensFlareEffect::detach_world(const ObjectID &p_world) {
 		return;
 	}
 	worlds.erase(p_world);
-	PhysXCompositorEffects::uninstall(p_world, get_shared());
+	Ref<PhysXLensFlareEffect> effect;
+	{
+		MutexLock lock(mutex);
+		Ref<PhysXLensFlareEffect> *e = shared_effects.getptr(p_world);
+		if (e == nullptr) {
+			return;
+		}
+		effect = *e;
+		shared_effects.erase(p_world);
+	}
+	PhysXCompositorEffects::uninstall(p_world, effect);
 }
 
 void PhysXLensFlareEffect::install(World3D *p_world, Camera3D *p_camera) {
 	ERR_FAIL_NULL(p_world);
 	ERR_FAIL_COND(!worlds.has(p_world->get_instance_id()));
-	PhysXCompositorEffects::install(p_world, p_camera, get_shared(), PhysXCompositorEffects::ORDER_LENS_FLARE);
+	PhysXCompositorEffects::install(p_world, p_camera, get_shared(p_world->get_instance_id()), PhysXCompositorEffects::ORDER_LENS_FLARE);
 }
 
-Ref<PhysXLensFlareEffect> PhysXLensFlareEffect::get_shared() {
-	if (shared_effect.is_null()) {
-		shared_effect.instantiate();
+Ref<PhysXLensFlareEffect> PhysXLensFlareEffect::get_shared(const ObjectID &p_world) {
+	MutexLock lock(mutex);
+	Ref<PhysXLensFlareEffect> &effect = shared_effects[p_world];
+	if (effect.is_null()) {
+		effect.instantiate();
+		effect->world = p_world;
 	}
-	return shared_effect;
+	return effect;
 }
 
 void PhysXLensFlareEffect::free_shared() {
-	shared_effect.unref();
+	HashMap<ObjectID, Ref<PhysXLensFlareEffect>> effects;
+	{
+		MutexLock lock(mutex);
+		effects = shared_effects;
+		shared_effects.clear();
+	}
+	effects.clear(); // outside the lock: the last reference frees on the render thread
 }
 
 PhysXLensFlareEffect::PhysXLensFlareEffect() {
@@ -324,7 +344,7 @@ bool PhysXLensFlareEffect::_ensure(RenderingDevice *p_rd) {
 		Ref<RDShaderFile> file;
 		file.instantiate();
 		const String source = String(SHADERS[i]).replace("@PARAMS@", PARAMS);
-		ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(source) != OK, false, vformat("PhysXLensFlare3D: %s shader failed to compile.", PASS_NAMES[i]));
+		ERR_FAIL_COND_V_MSG(physx_parse_shader(file, source) != OK, false, vformat("PhysXLensFlare3D: %s shader failed to compile.", PASS_NAMES[i]));
 		Ref<RDShaderSPIRV> spirv = file->get_spirv();
 		ERR_FAIL_COND_V(spirv.is_null(), false);
 		const bool raster = i == PASS_COMPOSITE;
@@ -444,14 +464,16 @@ void PhysXLensFlareEffect::_render(int p_callback_type, const RenderData *p_rend
 	Snapshot s;
 	{
 		MutexLock lock(mutex);
-		if (flares.is_empty()) {
-			return;
-		}
-		s = flares.begin()->value;
+		// Only this world's: another world's node isn't in this frame. (Each world has its own effect.)
+		bool found = false;
 		for (const KeyValue<ObjectID, Snapshot> &e : flares) {
-			if (e.value.priority > s.priority) {
+			if (e.value.world == world && (!found || e.value.priority > s.priority)) {
 				s = e.value;
+				found = true;
 			}
+		}
+		if (!found) {
+			return;
 		}
 	}
 	if (p_render_data == nullptr) {

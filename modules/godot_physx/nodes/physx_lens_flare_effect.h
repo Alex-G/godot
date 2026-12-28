@@ -42,7 +42,7 @@ class RenderData;
 
 // Draws PhysXLensFlare3D's flare into the frame: an image-based camera flare, after the light shafts and before the
 // lens dirt (which it lights too). The frame's bright light, softened, is copied back over the screen as ghosts --
-// scaled about the screen's center, mirrored through it for negative scales, tinted, colour-split -- plus a halo
+// scaled about the screen's center, mirrored through it for negative scales, tinted, color-split -- plus a halo
 // ring, and added on top. Every bright light flares, wherever it is on screen. Installed like the module's other
 // effects (see PhysXCompositorEffects).
 class PhysXLensFlareEffect : public CompositorEffect {
@@ -59,6 +59,7 @@ public:
 		// Of several instances, the one with the highest priority is drawn: the brightest light's, when a
 		// sun and a moon each carry a set and both are up (twilight).
 		float priority = 0.0f;
+		ObjectID world; // the World3D the node is in: drawn only there
 		float ghost_intensity = 0.0f;
 		float ghost_chroma_shift = 0.0f;
 		int ghost_count = 0;
@@ -75,6 +76,8 @@ private:
 	static Mutex mutex;
 	static HashMap<ObjectID, Snapshot> flares; // per node
 	static HashMap<ObjectID, int> worlds; // nodes per world
+
+	ObjectID world; // the World3D this one draws (one effect per world with nodes, see get_shared)
 
 	enum Pass {
 		PASS_PREPARE,
@@ -124,7 +127,8 @@ public:
 	static void detach_world(const ObjectID &p_world);
 	static void install(World3D *p_world, Camera3D *p_camera);
 
-	static Ref<PhysXLensFlareEffect> get_shared();
+	// The effect of world p_world, made on first use.
+	static Ref<PhysXLensFlareEffect> get_shared(const ObjectID &p_world);
 	static void free_shared();
 
 	PhysXLensFlareEffect();

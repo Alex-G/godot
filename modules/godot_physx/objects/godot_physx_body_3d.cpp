@@ -292,7 +292,8 @@ void GodotPhysXBody3D::_build_actor() {
 	}
 }
 
-// The dynamic actor's mode-dependent state: mass + inertia, gravity, sleep (non-kinematic), CCD, depenetration cap.
+// The dynamic actor's mode-dependent state: mass + inertia, gravity, sleep (non-kinematic), CCD, depenetration and
+// speed caps.
 void GodotPhysXBody3D::_apply_dynamic_flags() {
 	PxRigidDynamic *dyn = px_actor ? px_actor->is<PxRigidDynamic>() : nullptr;
 	if (!dyn || !space) {
@@ -333,6 +334,9 @@ void GodotPhysXBody3D::_apply_dynamic_flags() {
 	if (GodotPhysXProjectSettings::max_depenetration_velocity > 0.0) {
 		dyn->setMaxDepenetrationVelocity((PxReal)GodotPhysXProjectSettings::max_depenetration_velocity);
 	}
+	// Speed caps, as Jolt's (see the project settings).
+	dyn->setMaxLinearVelocity((PxReal)CLAMP(GodotPhysXProjectSettings::max_linear_velocity, 0.0f, 1.0e15f));
+	dyn->setMaxAngularVelocity((PxReal)CLAMP(GodotPhysXProjectSettings::max_angular_velocity, 0.0f, 1.0e15f));
 }
 
 void GodotPhysXBody3D::set_space(GodotPhysXSpace3D *p_space) {
@@ -1275,11 +1279,16 @@ PxRigidActor *GodotPhysXBody3D::_state_actor() const {
 	return px_actor ? px_actor : vehicle_actor;
 }
 
-void GodotPhysXBody3D::set_vehicle_actor(PxRigidDynamic *p_actor) {
+void GodotPhysXBody3D::set_vehicle_actor(PxRigidDynamic *p_actor, GodotPhysXSpace3D *p_space) {
 	if (vehicle_actor && vehicle_actor->userData == this) {
 		vehicle_actor->userData = nullptr;
 	}
+	if (vehicle_actor && vehicle_space) {
+		vehicle_space->vehicle_proxy_gone(this); // the areas it was in see it leave
+	}
 	vehicle_actor = p_actor;
+	vehicle_space = p_actor ? p_space : nullptr;
+	set_area_forces(false);
 	if (vehicle_actor) {
 		vehicle_actor->userData = this;
 		_apply_filter_data();

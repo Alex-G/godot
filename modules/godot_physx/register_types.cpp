@@ -51,6 +51,7 @@
 #endif
 #include "nodes/physx_chunk_emitter_3d.h"
 #include "nodes/physx_cloth_3d.h"
+#include "nodes/physx_cloth_grabber_3d.h"
 #include "nodes/physx_fluid_render_effect.h"
 #include "nodes/physx_gi_effect.h"
 #include "nodes/physx_granular_3d.h"
@@ -73,6 +74,7 @@
 #include "vehicle/physx_motorcycle_3d.h"
 #include "vehicle/physx_tank_3d.h"
 #include "vehicle/physx_vehicle_3d.h"
+#include "vehicle/physx_vehicle_base_3d.h"
 #include "vehicle/physx_vehicle_wheel_3d.h"
 #include "water/physx_boat_3d.h"
 #include "water/physx_buoyancy_3d.h"
@@ -94,6 +96,7 @@
 #include "editor/editor_node.h"
 #include "editor/export/editor_export.h"
 #include "editor/physx_cloth_paint_plugin.h"
+#include "editor/physx_cloth_preview_plugin.h"
 #include "editor/physx_editor_plugin.h"
 #include "editor/physx_export_plugin.h"
 #include "editor/physx_shader_optimizer_dialog.h"
@@ -141,6 +144,7 @@ void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_INTERNAL_CLASS(PhysXFluidRenderEffect);
 		GDREGISTER_CLASS(PhysXGranular3D);
 		GDREGISTER_CLASS(PhysXCloth3D);
+		GDREGISTER_CLASS(PhysXClothGrabber3D);
 		GDREGISTER_CLASS(PhysXSkinnedCloth3D);
 		GDREGISTER_CLASS(PhysXChunkEmitter3D);
 		GDREGISTER_CLASS(PhysXGroom);
@@ -153,6 +157,7 @@ void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(PXTGIEmissionMeter);
 		GDREGISTER_CLASS(PhysXShaderOptimizer);
 		GDREGISTER_INTERNAL_CLASS(PhysXGIEffect);
+		GDREGISTER_INTERNAL_CLASS(PhysXGICaptureEffect);
 		GDREGISTER_CLASS(PhysXLensDirt3D);
 		GDREGISTER_INTERNAL_CLASS(PhysXLensDirtEffect);
 		GDREGISTER_CLASS(PhysXLensFlareSettings);
@@ -171,6 +176,7 @@ void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(PhysXWaterSpray3D);
 		// Runtime-bridge MVP probe, not public API yet -- see vehicle/godot_physx_vehicle_probe.h.
 		GDREGISTER_CLASS(GodotPhysXVehicleProbe);
+		GDREGISTER_ABSTRACT_CLASS(PhysXVehicleBase3D);
 		GDREGISTER_CLASS(PhysXVehicle3D);
 		GDREGISTER_CLASS(PhysXVehicleWheel3D);
 		// Runtime-bridge MVP probe, not public API yet -- see vehicle/godot_physx_motorcycle_probe.h.
@@ -202,6 +208,7 @@ void initialize_godot_physx_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_INTERNAL_CLASS(EditorInspectorPluginPXTGI);
 		EditorPlugins::add_by_type<PhysXEditorPlugin>();
 		EditorPlugins::add_by_type<PhysXClothPaintPlugin>();
+		EditorPlugins::add_by_type<PhysXClothPreviewPlugin>();
 		EditorNode::add_init_callback(_physx_editor_init);
 	}
 #endif

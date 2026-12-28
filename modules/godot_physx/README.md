@@ -331,6 +331,7 @@ Under `physics/physx_3d/simulation/`:
 | `allow_sleep` | `true` | When off, no rigid body ever sleeps — the same as turning `RigidBody3D.can_sleep` off on every body. Useful for debugging or setups that need every body integrated every step. |
 | `stabilization` | `true` | `PxSceneFlag::eENABLE_STABILIZATION` — damps low-mass stacked bodies toward rest so piles settle and sleep instead of jittering. Turn it off if it causes visible drift on very light bodies. |
 | `max_depenetration_velocity` | `0.0` | The fastest (m/s) overlapping rigid bodies are pushed apart. `0` (the default) = unlimited, PhysX's own default. A cap (around `4`) lets bodies that start inside each other (spawns, a growing shape) ease apart instead of popping, but stacks and piles then sink into each other and slump: tall stacks of loose boxes no longer hold. Applies to `RigidBody3D`-style bodies, not to vehicles, cloth or fluids. |
+| `max_linear_velocity`, `max_angular_velocity` | `500` m/s, `2700` °/s | The fastest a rigid body moves and spins, as Jolt's `limits/max_linear_velocity` and `max_angular_velocity` (same defaults), so a scene made on Jolt reaches the same top speeds. Applies to `RigidBody3D`-style bodies, not to vehicles, cloth or fluids. |
 | `jointed_position_iterations`, `jointed_velocity_iterations` | `8`, `2` | Solver iterations of a body with joints (ragdoll bones, hinged props); a body without joints runs at 4 and 1. Fewer are cheaper but let joints stretch more: 16 collapsing ragdolls stepped about 34 % faster at 4 and 1 on the GPU path and about 19 % on the CPU path. On the GPU path the highest count of any body applies to the whole scene, so a scene with one jointed body pays for these counts on all of its bodies. |
 | `cpu_worker_threads` | `0` (auto) | Size of the PhysX CPU task pool. `0` picks a value based on the active path: a small pool (2–4) when GPU dynamics is running, since the CPU mostly waits on the GPU each step; most of the machine otherwise. A fixed value overrides this in both cases — setting it high while on the GPU path will usually cost performance, not gain it. |
 
@@ -714,6 +715,14 @@ that overlap the area, each physics step, folded across overlapping areas in
   `wind_attenuation_factor` falloff over downwind distance. Note that stock Godot
   and Jolt apply area wind only to `SoftBody3D`; this backend also applies it to
   rigid bodies.
+
+A body resting in an area can fall asleep; changing the area's gravity or wind,
+or an area moving onto or off it, wakes it.
+
+The PhysX vehicles (`PhysXVehicle3D`, `PhysXMotorcycle3D`, `PhysXTank3D`) take
+part too: areas report them (the vehicle node is the body), and an area's
+gravity and wind act on them. Area damping doesn't: a vehicle keeps its own
+handling.
 
 ## GPU fluid — `PhysXParticleFluid3D`
 
@@ -1211,6 +1220,22 @@ A script that draws the garment itself finds the render copy with
 `get_render_instance()`, and the particle each of its vertices is drawn from
 with `get_vertex_particles()`.
 
+## Grabbing cloth and the editor preview
+
+Both cloth nodes can be held by other nodes. `grab(node, radius)` makes a node
+hold the free vertices within `radius` of it until `release(node)`: a hand
+picking up a sheet, a pickup point carrying a cape. A `PhysXClothGrabber3D`
+does the same from properties (`cloth`, `radius`, `grabbing`), so it can be
+keyframed in an `AnimationPlayer`. `PhysXSkinnedCloth3D` also has
+`attachments`: nodes that hold the garment from the moment it's built, such as
+a marker lifting a hem.
+
+In the editor, **Simulate Cloth** in the 3D viewport toolbar runs every cloth in
+the scene in place: playing an animation or moving an attachment or a grabber
+moves it live, and a left click on a cloth grabs it with the mouse (the toolbar's
+**Grab Radius**). **Reset** starts over from the rest shape. Nothing the preview
+does is saved.
+
 ## Hair — `PhysXGroom3D` (experimental)
 
 Hair and fur as real strands, from the Alembic grooms Blender, Houdini and
@@ -1456,6 +1481,12 @@ sits at the right height in the editor. Wheels carry the suspension
 (`suspension_stiffness` / `_damping` / `_travel`) and tire
 (`tire_rest_grip`, `tire_slide_grip`, stiffnesses) parameters.
 
+All three extend `PhysXVehicleBase3D`, which holds what they share: mass, center
+of mass, sleeping, collision layers, the chassis material, `tire_grip`, the
+`RigidBody3D`-style forces, impulses, velocities and `teleport()`, the readouts,
+collision exceptions and `get_rid()`. It can't be added to a scene itself; in a
+script, `body is PhysXVehicleBase3D` matches any PhysX vehicle.
+
 - **`PhysXVehicle3D`** — 4 wheels, exactly 2 with `use_as_steering` (the front
   axle). Drive with `throttle` / `brake` (0..1), `steer` (−1..1) and `reverse`.
   Front/rear anti-roll bars, `ackermann_strength`, custom `center_of_mass`.
@@ -1526,7 +1557,8 @@ see past the vehicle, and a character can stand on a moving car's roof.
 `add_collision_exception_with()` stops a vehicle colliding with a body or another
 vehicle, chassis and wheels both; from the body's side,
 `PhysicsServer3D.body_add_collision_exception(body.get_rid(), vehicle.get_rid())`
-does the same. `Area3D` doesn't detect vehicles yet.
+does the same. `Area3D` detects vehicles, and its gravity and wind act on them
+(see [Area3D overrides](#area3d-overrides)).
 
 ## Water — `PhysXWaterSurface3D`
 
@@ -1602,7 +1634,7 @@ outward.
 
 A custom water material must sample the ocean textures at world X/Z too
 (`world_xz / ocean_domain_size`, not relative to `grid_center`), or its drawn
-waves slide by the re-centre distance on every `recenter()` while the physics
+waves slide by the re-center distance on every `recenter()` while the physics
 stays put.
 
 The sea state can change during play: setting `wind_speed`, `wind_direction`,
@@ -1885,7 +1917,12 @@ For deterministic lockstep multiplayer, use the Jolt backend.
 - **Not yet implemented:** joint softness / bias / restitution parameters.
   (6DOF linear and angular springs and motors are supported, mapped onto PhysX
   joint drives; a motor's force limit is a force or torque, as in Jolt, and a
-  running motor keeps its bodies awake. SLERP and acceleration drives, spring
+  running motor keeps its bodies awake. As in Jolt, a motor limit of 0 (a 6DOF
+  motor's force limit, a hinge motor's max impulse) is no force; use `INF` for
+  an unlimited motor. Once set, `PARAM_LINEAR_DRIVE_FORCE_LIMIT`
+  and `PARAM_ANGULAR_DRIVE_TORQUE_LIMIT` limit the motor and the spring alike,
+  over the deprecated motor force limits and the `PhysX` spring limits, as in
+  Jolt. SLERP and acceleration drives, spring
   force limits and drive targets are on the `PhysX` singleton, see
   [Active ragdolls](#active-ragdolls--joint-drives).)
 - **Bounce between two bouncy bodies.** Godot Physics and Jolt combine two
@@ -1902,9 +1939,8 @@ For deterministic lockstep multiplayer, use the Jolt backend.
   the ripples, boat wakes or wind waves drawn on it. The grid doesn't follow the camera, and the water ends at its edge.
 - **`PhysXWaterSurface3D`** has one flat water level and no currents: use
   `PhysXFlowingWater3D` for rivers.
-- **Vehicles** (`PhysXVehicle3D`, `PhysXMotorcycle3D`, `PhysXTank3D`) aren't
-  detected by `Area3D`, and they don't dent or break
-  ([#26](https://github.com/uno1982/godot/issues/26)).
+- **Vehicles** (`PhysXVehicle3D`, `PhysXMotorcycle3D`, `PhysXTank3D`) don't
+  dent or break ([#26](https://github.com/uno1982/godot/issues/26)).
 - **Hair (`PhysXGroom3D`)** simulation keeps strands off capsules and
   spheres only (no boxes, meshes or the floor) and off at most 16 of them,
   and the strands don't collide with each other. Screen Space hair writes its
@@ -1968,7 +2004,8 @@ For deterministic lockstep multiplayer, use the Jolt backend.
 - **`PhysXCloth3D` self-collision** is disabled; that cloth can pass through
   itself (`PhysXSkinnedCloth3D` has opt-in `self_collision`). Cloth tearing is
   not implemented. `PhysXCloth3D` pins follow a single shared
-  `anchor_path`; for cloth driven by a skeleton (a cape or robe on a
+  `anchor_path` (while the game runs, `grab()` or a `PhysXClothGrabber3D` can
+  hold other parts of it); for cloth driven by a skeleton (a cape or robe on a
   character), use `PhysXSkinnedCloth3D`, or stock `SoftBody3D` with
   per-vertex pins.
 - **NVIDIA Flow** (`PhysXFlow3D`):
@@ -1994,8 +2031,8 @@ For deterministic lockstep multiplayer, use the Jolt backend.
     falls behind game time (at 8 fps on a low-end tablet, about a third as
     fast);
   - Flow doesn't build on macOS.
-- **XR (stereo):** `PXTGI3D` is worked out once with the combined camera, not
-  per eye, so it's wrong in a headset
+- **XR (stereo):** `PXTGI3D` doesn't work in a stereo viewport yet: it prints
+  errors there and adds no light
   ([#30](https://github.com/uno1982/godot/issues/30)). The light shafts, lens
   effects, Flow gas, screen-space fluid surface and Screen Space hair are per
   eye. `PhysXMirror3D` shows both eyes the same view, and the sky's volumetric
@@ -2034,7 +2071,7 @@ For deterministic lockstep multiplayer, use the Jolt backend.
 | `sky/` | `PhysXSkyAtmosphere3D`: the atmosphere's lookup tables, the sky shader, clouds and aerial perspective |
 | `groom/` | `PhysXGroom3D` hair: drawing, simulation, self-shadowing, and the Alembic importer (gated on `alembic_sdk=`, see Building above) |
 | `particles/` | the MPM fluid/granular compute solvers and their GLSL shaders |
-| `vehicle/` | `PhysXVehicle3D`, `PhysXMotorcycle3D`, `PhysXTank3D`, `PhysXVehicleWheel3D` and the `PxVehicle2` glue |
+| `vehicle/` | `PhysXVehicleBase3D`, `PhysXVehicle3D`, `PhysXMotorcycle3D`, `PhysXTank3D`, `PhysXVehicleWheel3D` and the `PxVehicle2` glue |
 | `water/` | `PhysXWaterSurface3D` and its ripple / FFT ocean / caustics compute and draw passes; `PhysXFlowingWater3D` (the shallow water solver, its ripples and caustics) and `PhysXWaterSource3D`; `PhysXBuoyancy3D`, `PhysXBoat3D`, `PhysXWaterWake3D` (and its wake compute pass) and `PhysXWaterSpray3D` |
 | `flow/` | `PhysXFlow3D`, `PhysXFlowEmitter3D`, `PhysXFlowPointEmitter3D`, `PhysXFlowRenderEffect`, and Flow's context on Godot's `RenderingDevice` — optional, gated on `flow_sdk=` (see Building above) |
 | `blast/` | `PhysXDestructible3D`, `PhysXBlastAsset`, and the NvBlast fracture-authoring bridge — optional, gated on `blast_sdk=` (see Building above) |

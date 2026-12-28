@@ -31,12 +31,14 @@
 #include "physx_gi_effect.h"
 
 #include "../godot_physx_render_thread.h"
+#include "../godot_physx_shader_parse.h"
 #include "physx_compositor_effects.h"
 
 #include "core/object/callable_mp.h"
 #include "core/os/os.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/resources/3d/world_3d.h"
+#include "servers/rendering/renderer_rd/effects/copy_effects.h"
 #include "servers/rendering/renderer_rd/environment/sky.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
@@ -65,6 +67,7 @@ uint64_t PhysXGIEffect::debug_stat_serial = 0;
 namespace {
 
 Ref<PhysXGIEffect> shared_effect;
+Ref<PhysXGICaptureEffect> shared_capture;
 
 // The frame's camera, shared by every pass at binding 9, and the view-space helpers. Positions are rebuilt from depth
 // exactly as Godot's gi.glsl does (reverse-Z depth, linearised with the near / far planes); pixel_from_view is its
@@ -107,7 +110,7 @@ layout(set = 0, binding = 9, std140) uniform Frame {
 	ivec4 probes; // x: count, y: candidates a texel weighs for its emissive sample
 	// What a ray that leaves the scene sees: the sky's radiance map (at its roughest level: x the level, a layer or a
 	// mip; y and z the map's border offset and scale; w its strength, 0: no sky map), turned by sky_x/y/z (the
-	// world-to-sky rotation's rows), or else a background colour (sky_flat).
+	// world-to-sky rotation's rows), or else a background color (sky_flat).
 	vec4 sky;
 	vec4 sky_x;
 	vec4 sky_y;
@@ -335,7 +338,7 @@ vec4 history_read(sampler2D t, ivec2 first, vec4 weights) {
 )";
 
 // The collision shapes the rays fall back on (bindings 4 and 5), and the light leaving them; spliced in at @WORLD@ by
-// the shaders that trace (which bind the depth and colour at 0 and 2).
+// the shaders that trace (which bind the depth and color at 0 and 2).
 const char *WORLD = R"(
 struct Primitive {
 	vec4 r0;
@@ -1009,7 +1012,7 @@ vec2 sky_oct(vec3 n) {
 )"
 					R"(
 // The light from the background a ray sees when it leaves the scene going along d: the sky (blurred, as many rays
-// average it), or the background colour.
+// average it), or the background color.
 vec3 background_light(vec3 d) {
 	if (f.sky.w <= 0.0) {
 		return f.sky_flat.rgb;
@@ -1895,7 +1898,7 @@ void main() {
 			vec2 fq = vec2(frame_pixel(q, f.sizes.zw));
 			vec3 nq = view_normal(texelFetch(normal_tex, ivec2(fq), 0).xyz);
 			vec4 cq = texelFetch(light_in, q, 0);
-			// Same plane: the neighbour's distance from this texel's tangent plane, against a tolerance growing with depth.
+			// Same plane: the neighbor's distance from this texel's tangent plane, against a tolerance growing with depth.
 			float plane = abs(dot(n, view_from_linear(fq, zq, f.proj_info) - pos));
 			float w = k[abs(x)] * k[abs(y)];
 			w *= exp(-plane / (0.02 + 0.01 * z));
@@ -1943,7 +1946,7 @@ layout(set = 0, binding = 13) uniform sampler2D diffuse_tex; // the filtered bou
 
 #define PROBE_SOURCES
 bool probe_source(vec3 x, vec3 n, int hit, out vec3 seen);
-// Whether this texel's ray may take its colour from a probe's capture: always on mirror-like surfaces, never past
+// Whether this texel's ray may take its color from a probe's capture: always on mirror-like surfaces, never past
 // a roughness of 0.25 (a blurred reflection doesn't show the texture, and the line-of-sight ray costs), picked at
 // random in between so the change is a blend rather than an edge.
 bool probe_texture = false;
@@ -2333,9 +2336,30 @@ void main() {
 	float untraced = int(f.reflect.x) != 0 ? 1.0 : 0.0;
 	// Only surfaces smooth enough to have taken reflection rays gather them.
 	if (int(f.reflect.x) != 0 && rough <= f.reflect.y) {
-		vec2 rc = (vec2(fp) + 0.5) * vec2(pc.out_size.zw) / vec2(f.sizes.xy) - 0.5;
+		// This pixel in reflection texels: texel t was traced at frame pixel (t + 0.5) * scale (frame_pixel).
+		vec2 rc = vec2(fp) * vec2(pc.out_size.zw) / vec2(f.sizes.xy) - 0.5;
 		ivec2 rb = ivec2(floor(rc));
-		float spread = 0.35 + 4.0 * sqrt(rough);
+		// A mirror whose normal turns fast (thin chrome trim, a normal map) can't be shown by one ray per 2 x 2 pixels:
+		// each block shows its own reflection, with a hard edge to the next. How far this pixel's normal is from those
+		// of its four nearest texels on the same surface says so (curved; texels off its surface, across an object's
+		// outline, don't count, or every outline would be one); such a pixel blends its texels softly instead.
+		float nearest_dot = 1.0;
+		for (int y = 0; y <= 1; y++) {
+			for (int x = 0; x <= 1; x++) {
+				ivec2 t = clamp(rb + ivec2(x, y), ivec2(0), pc.out_size.zw - 1);
+				ivec2 tp = frame_pixel(t, pc.out_size.zw);
+				float t_depth = texelFetch(depth_tex, tp, 0).r;
+				// On the same surface: near this pixel's tangent plane (a tube turning away jumps in depth from pixel
+				// to pixel but stays near it; something standing in front doesn't).
+				if (t_depth <= 0.0 || abs(dot(view_from_pixel(vec2(tp), t_depth, f.proj_info, f.clip.x, f.clip.y) - p, n)) > 0.02 * d + 0.02) {
+					continue;
+				}
+				nearest_dot = min(nearest_dot, dot(normalize(texelFetch(normal_tex, tp, 0).xyz * 2.0 - 1.0), n));
+			}
+		}
+		float curved = (1.0 - smoothstep(0.08, 0.2, rough)) * smoothstep(0.995, 0.96, nearest_dot);
+		float spread = mix(0.35 + 4.0 * sqrt(rough), 1.0, curved);
+		float facing_power = mix(32.0, 4.0, curved);
 		vec4 rsum = vec4(0.0);
 		float rweights = 0.0;
 		for (int y = -1; y <= 2; y++) {
@@ -2347,7 +2371,7 @@ void main() {
 				}
 				vec3 tn = view_normal(texelFetch(normal_tex, frame_pixel(t, pc.out_size.zw), 0).xyz);
 				vec2 o = vec2(t) - rc;
-				float w = exp(-dot(o, o) / (2.0 * spread * spread)) * exp(-abs(tz - d) / (0.03 * d + 0.01)) * pow(max(dot(tn, n), 0.0), 32.0);
+				float w = exp(-dot(o, o) / (2.0 * spread * spread)) * exp(-abs(tz - d) / (0.03 * d + 0.01)) * pow(max(dot(tn, n), 0.0), facing_power);
 				// Weighted down by brightness too: a lone bright texel among dim ones is a glint, not the surface.
 				vec4 rt = texelFetch(reflect_tex, t, 0);
 				w /= 1.0 + dot(rt.rgb, vec3(0.2126, 0.7152, 0.0722));
@@ -2393,7 +2417,7 @@ void main() {
 		return;
 	}
 	if (debug == 5) {
-		// World position, one-metre bands: the floor at y = 0 should show a clean band edge at its surface.
+		// World position, one-meter bands: the floor at y = 0 should show a clean band edge at its surface.
 		vec3 w = (f.view_to_world * vec4(p, 1.0)).xyz;
 		imageStore(ambient_buffer, px, vec4(fract(w), 1.0));
 		return;
@@ -2404,7 +2428,8 @@ void main() {
 		return;
 	}
 
-	vec2 tc = (vec2(fp) + 0.5) * vec2(f.sizes.zw) / vec2(f.sizes.xy) - 0.5;
+	// This pixel in trace texels, as above.
+	vec2 tc = vec2(fp) * vec2(f.sizes.zw) / vec2(f.sizes.xy) - 0.5;
 	ivec2 base = ivec2(floor(tc));
 	vec4 sum = vec4(0.0);
 	float weights = 0.0;
@@ -2726,12 +2751,14 @@ void PhysXGIEffect::detach_world(const ObjectID &p_world) {
 	}
 	worlds.erase(p_world);
 	PhysXCompositorEffects::uninstall(p_world, get_shared());
+	PhysXCompositorEffects::uninstall(p_world, get_shared_capture());
 }
 
 void PhysXGIEffect::install(World3D *p_world, Camera3D *p_camera) {
 	ERR_FAIL_NULL(p_world);
 	ERR_FAIL_COND(!worlds.has(p_world->get_instance_id()));
 	PhysXCompositorEffects::install(p_world, p_camera, get_shared(), PhysXCompositorEffects::ORDER_GI);
+	PhysXCompositorEffects::install(p_world, p_camera, get_shared_capture(), PhysXCompositorEffects::ORDER_GI_CAPTURE);
 }
 
 Ref<PhysXGIEffect> PhysXGIEffect::get_shared() {
@@ -2741,8 +2768,46 @@ Ref<PhysXGIEffect> PhysXGIEffect::get_shared() {
 	return shared_effect;
 }
 
+Ref<CompositorEffect> PhysXGIEffect::get_shared_capture() {
+	if (shared_capture.is_null()) {
+		shared_capture.instantiate();
+	}
+	return shared_capture;
+}
+
 void PhysXGIEffect::free_shared() {
 	shared_effect.unref();
+	shared_capture.unref();
+}
+
+PhysXGICaptureEffect::PhysXGICaptureEffect() {
+	set_effect_callback_type(EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT);
+	set_access_resolved_color(true);
+	RenderingServer::get_singleton()->compositor_effect_set_callback(get_rid(), RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, callable_mp(this, &PhysXGICaptureEffect::_render));
+}
+
+// Where each eye's targets and history are kept (a viewport with one view uses the first).
+static const char *view_scopes[2] = { "pxtgi", "pxtgi_right" };
+
+void PhysXGICaptureEffect::_render(int p_callback_type, const RenderData *p_render_data) {
+	RenderSceneBuffersRD *buffers = Object::cast_to<RenderSceneBuffersRD>(p_render_data->get_render_scene_buffers().ptr());
+	if (buffers == nullptr) {
+		return;
+	}
+	const Size2i size = buffers->get_internal_size();
+	const bool stereo = buffers->get_view_count() > 1;
+	for (uint32_t i = 0; i < (stereo ? 2 : 1); i++) {
+		if (!buffers->has_custom_data(view_scopes[i])) {
+			return; // PXTGI didn't draw this viewport
+		}
+		Ref<PhysXGIView> view = buffers->get_custom_data(view_scopes[i]);
+		if (view.is_null() || view->opaque_image.is_null() || view->targets_for != size) {
+			return;
+		}
+		// A pixel a shader left NaN or infinite would turn every ray that reads it, and through the cache its neighbors, black.
+		RendererRD::CopyEffects::get_singleton()->copy_to_rect(stereo ? buffers->get_internal_texture(i) : buffers->get_internal_texture(), view->opaque_image, Rect2i(Point2i(), size), false, false, false, false, false, true);
+		view->have_opaque_image = true;
+	}
 }
 
 PhysXGIEffect::PhysXGIEffect() {
@@ -2794,7 +2859,7 @@ bool PhysXGIEffect::_ensure(RenderingDevice *p_rd) {
 				defines += "#define MESH_WALK\n";
 			}
 			const String source = String(SHADERS[i]).replace("@WORLD@", WORLD).replace("@COMMON@", defines + COMMON);
-			ERR_FAIL_COND_V_MSG(file->parse_versions_from_text(source) != OK, false, vformat("PhysXGI: %s shader failed to parse.", PASS_NAMES[i]));
+			ERR_FAIL_COND_V_MSG(physx_parse_shader(file, source) != OK, false, vformat("PhysXGI: %s shader failed to parse.", PASS_NAMES[i]));
 			Ref<RDShaderSPIRV> spirv = file->get_spirv();
 			ERR_FAIL_COND_V(spirv.is_null(), false);
 			const String err = spirv->get_stage_compile_error(RD::SHADER_STAGE_COMPUTE);
@@ -2851,7 +2916,7 @@ void PhysXGIView::free_data() {
 	if (rd == nullptr) {
 		return;
 	}
-	for (RID *r : { &trace, &light_slope_trace, &rays_trace, &light_slope[0], &light_slope[1], &hit_slope[0], &hit_slope[1], &light_slope_filtered[0], &light_slope_filtered[1], &hit_slope_filtered[0], &hit_slope_filtered[1], &accum[0], &accum[1], &accum_depth[0], &accum_depth[1], &moments[0], &moments[1], &change[0], &change[1], &variance, &filtered[0], &filtered[1], &filtered_variance[0], &filtered_variance[1], &reflect_trace, &reflect_accum[0], &reflect_accum[1], &reflect_depth[0], &reflect_depth[1], &reflect_filtered[0], &reflect_filtered[1] }) {
+	for (RID *r : { &trace, &light_slope_trace, &rays_trace, &light_slope[0], &light_slope[1], &hit_slope[0], &hit_slope[1], &light_slope_filtered[0], &light_slope_filtered[1], &hit_slope_filtered[0], &hit_slope_filtered[1], &accum[0], &accum[1], &accum_depth[0], &accum_depth[1], &moments[0], &moments[1], &change[0], &change[1], &variance, &filtered[0], &filtered[1], &filtered_variance[0], &filtered_variance[1], &reflect_trace, &reflect_accum[0], &reflect_accum[1], &reflect_depth[0], &reflect_depth[1], &reflect_filtered[0], &reflect_filtered[1], &opaque_image }) {
 		if (r->is_valid()) {
 			rd->free_rid(*r);
 			*r = RID();
@@ -2859,6 +2924,7 @@ void PhysXGIView::free_data() {
 	}
 	targets_for = Size2i();
 	have_history = false;
+	have_opaque_image = false;
 }
 
 void PhysXGIView::ensure(RenderingDevice *p_rd, const Size2i &p_frame) {
@@ -2875,6 +2941,13 @@ void PhysXGIView::ensure(RenderingDevice *p_rd, const Size2i &p_frame) {
 	tf.width = trace_size.x;
 	tf.height = trace_size.y;
 	trace = p_rd->texture_create(tf, RD::TextureView());
+	{
+		RD::TextureFormat full = tf;
+		full.width = p_frame.x;
+		full.height = p_frame.y;
+		full.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+		opaque_image = p_rd->texture_create(full, RD::TextureView());
+	}
 	light_slope_trace = p_rd->texture_create(tf, RD::TextureView());
 	rays_trace = p_rd->texture_create(tf, RD::TextureView());
 	for (int i = 0; i < 2; i++) {
@@ -3004,12 +3077,10 @@ void PhysXGIEffect::_render_view(RenderingDevice *rd, const Snapshot &s, const R
 	const RID reflection = p_stereo ? buffers->get_texture_slice(gi_scope, reflection_name, p_view, 0) : buffers->get_texture(gi_scope, reflection_name);
 	const RID normal = p_stereo ? buffers->get_texture_slice(clustered_scope, normal_name, p_view, 0) : buffers->get_texture(clustered_scope, normal_name);
 	const RID depth = p_stereo ? buffers->get_depth_texture(p_view) : buffers->get_depth_texture();
-	RID color = p_stereo ? buffers->get_internal_texture(p_view) : buffers->get_internal_texture(); // still last frame's image: the opaque pass hasn't run yet
 	const RD::TextureFormat out_format = rd->texture_get_format(ambient);
 	const Size2i out_size(out_format.width, out_format.height);
 	// This viewport's targets and history.
-	static const StringName view_scopes[2] = { "pxtgi", "pxtgi_right" };
-	const StringName &view_scope = view_scopes[p_view];
+	const StringName view_scope = view_scopes[p_view];
 	Ref<PhysXGIView> view = buffers->has_custom_data(view_scope) ? Ref<PhysXGIView>(buffers->get_custom_data(view_scope)) : Ref<PhysXGIView>();
 	if (view.is_null()) {
 		view.instantiate();
@@ -3032,7 +3103,9 @@ void PhysXGIEffect::_render_view(RenderingDevice *rd, const Snapshot &s, const R
 	// No last frame yet (the first, or the first since the buffers were remade at a new size): Godot's image is a new
 	// texture then, never drawn into, and on Vulkan holds whatever its memory did. Read as the light at the rays' hits,
 	// that garbage would go into the radiance cache and spread from there for hundreds of frames; black instead.
-	if (!v.have_history) {
+	// Last frame's image before its transparent pass (PhysXGICaptureEffect).
+	RID color = v.opaque_image;
+	if (!v.have_history || !v.have_opaque_image) {
 		color = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 	}
 
@@ -3089,8 +3162,8 @@ void PhysXGIEffect::_render_view(RenderingDevice *rd, const Snapshot &s, const R
 	data.sun_color[1] = s.sun_color.g * exposure;
 	data.sun_color[2] = s.sun_color.b * exposure;
 	data.sun_color[3] = exposure;
-	// The ambient light every surface patch gets (the environment's ambient colour, when that's its source), and what a
-	// ray that leaves the scene sees: the sky, or the background colour (as Godot draws them, exposure included).
+	// The ambient light every surface patch gets (the environment's ambient color, when that's its source), and what a
+	// ray that leaves the scene sees: the sky, or the background color (as Godot draws them, exposure included).
 	RID sky_map;
 	{
 		RendererSceneRenderRD *scene_render = RendererSceneRenderRD::get_singleton();
@@ -3139,7 +3212,7 @@ void PhysXGIEffect::_render_view(RenderingDevice *rd, const Snapshot &s, const R
 		sky_map = RendererRD::TextureStorage::get_singleton()->texture_rd_get_default(RendererSceneRenderRD::get_singleton()->is_using_radiance_octmap_array() ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
 	}
 	// Traced + probes: the reflection probes Godot draws this frame (those whose box the view reaches) and have been
-	// captured. Their captures, in Godot's reflection atlas, colour the reflections' off-screen hits, and inside their box
+	// captured. Their captures, in Godot's reflection atlas, color the reflections' off-screen hits, and inside their box
 	// fill in what the rays don't give (misses, the cutoff's fade, rougher surfaces) as Godot's own probe would.
 	RID probe_atlas;
 	if (s.reflection_mode == 3) {
