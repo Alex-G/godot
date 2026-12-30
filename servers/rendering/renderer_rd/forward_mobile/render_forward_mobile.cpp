@@ -974,6 +974,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR);
 	if (scene_state.used_opaque_stencil) {
 		render_list[RENDER_LIST_OPAQUE].sort_by_key_and_stencil();
+	} else if (nearest_opaque_first) {
+		render_list[RENDER_LIST_OPAQUE].sort_by_reach();
 	} else {
 		render_list[RENDER_LIST_OPAQUE].sort_by_key();
 	}
@@ -2332,6 +2334,13 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 			inst->depth = p_render_data->scene_data->cam_transform.origin.distance_to(center) - inst->sorting_offset;
 		}
 		uint32_t depth_layer = CLAMP(int(inst->depth * 16 / z_max), 0, 15);
+		if (nearest_opaque_first && p_render_list == RENDER_LIST_OPAQUE) {
+			// The farthest corner rather than the middle: ground reaches far, and what stands on it hides it.
+			const Vector3 from = p_render_data->scene_data->cam_transform.origin;
+			const Vector3 a = (inst->transformed_aabb.position - from).abs();
+			const Vector3 b = (inst->transformed_aabb.position + inst->transformed_aabb.size - from).abs();
+			inst->reach = CLAMP(int(Math::log2(a.max(b).length() + 1.0f)), 0, 255);
+		}
 
 		uint32_t flags = inst->base_flags; //fill flags if appropriate
 
@@ -3714,6 +3723,7 @@ void RenderForwardMobile::_update_shader_quality_settings() {
 }
 
 RenderForwardMobile::RenderForwardMobile() {
+	nearest_opaque_first = GLOBAL_GET("rendering/limits/forward_renderer/nearest_opaque_first");
 	singleton = this;
 
 	disable_ubershaders = RD::get_singleton()->get_driver_workarounds().disable_ubershaders;

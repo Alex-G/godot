@@ -85,6 +85,7 @@ public:
 
 	// used during rendering
 	float depth = 0;
+	uint8_t reach = 0; // How far away its farthest corner is, as a power of two.
 
 	RID mesh_instance;
 

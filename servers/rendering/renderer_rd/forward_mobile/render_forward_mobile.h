@@ -48,6 +48,8 @@ protected:
 private:
 	static RenderForwardMobile *singleton;
 
+	bool nearest_opaque_first = false;
+
 	/* Scene Shader */
 
 	enum {
@@ -351,6 +353,23 @@ private:
 
 		void sort_by_key() {
 			SortArray<GeometryInstanceSurfaceDataCache *, SortByKey> sorter;
+			sorter.sort(elements.ptr(), elements.size());
+		}
+
+		struct SortByReach {
+			_FORCE_INLINE_ bool operator()(const GeometryInstanceSurfaceDataCache *A, const GeometryInstanceSurfaceDataCache *B) const {
+				if (A->sort.priority != B->sort.priority) {
+					return A->sort.priority < B->sort.priority;
+				}
+				if (A->owner->reach != B->owner->reach) {
+					return A->owner->reach < B->owner->reach;
+				}
+				return (A->sort.sort_key2 == B->sort.sort_key2) ? (A->sort.sort_key1 < B->sort.sort_key1) : (A->sort.sort_key2 < B->sort.sort_key2);
+			}
+		};
+
+		void sort_by_reach() { // roughly nearest first, and in the usual order among those as far
+			SortArray<GeometryInstanceSurfaceDataCache *, SortByReach> sorter;
 			sorter.sort(elements.ptr(), elements.size());
 		}
 

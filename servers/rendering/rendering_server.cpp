@@ -3698,6 +3698,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST("rendering/lights_and_shadows/directional_shadow/half_size_far_splits", false);
 	GLOBAL_DEF_RST("rendering/lights_and_shadows/directional_shadow/far_splits_in_turns", false);
 	GLOBAL_DEF("rendering/anti_aliasing/quality/msaa_2x_in_turns", false);
+	GLOBAL_DEF_RST("rendering/limits/forward_renderer/nearest_opaque_first", false);
 
 	GLOBAL_DEF_RST(PropertyInfo(Variant::BOOL, "rendering/lights_and_shadows/multi_bounce_occlusion/enabled"), false);
 
