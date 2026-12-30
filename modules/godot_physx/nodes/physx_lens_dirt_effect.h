@@ -77,22 +77,29 @@ private:
 	// The bloom pyramid: LEVELS levels from a quarter of the frame down, halving each time.
 	static constexpr int LEVELS = 4;
 	RID shaders[PASS_COUNT];
-	RID pipelines[PASS_COUNT]; // the compute passes'
+	RID pipelines[PASS_COUNT]; // all but the composite
 	HashMap<int64_t, RID> composite_pipelines; // per framebuffer format
 	RID linear_sampler;
 	bool failed = false;
-	RID down[LEVELS]; // bright light, ever smaller
-	RID up[LEVELS - 1]; // summed back up: up[0] is the wide bloom the dirt shows
+	// One set for each eye, so the GPU can work on both at the same time.
+	struct Targets {
+		RID down[LEVELS]; // bright light, ever smaller
+		RID up[LEVELS - 1]; // summed back up: up[0] is the wide bloom the dirt shows
+	} targets[2];
 	Size2i level_size[LEVELS];
 	Size2i targets_for;
+	// Mobile renderer: lens flare and lens dirt take turns, one in each frame. The other shows its light of the frame before,
+	// so blurred that one frame doesn't show. Only while the same picture follows itself.
+	const void *kept_for = nullptr;
+	uint64_t kept_frame = 0;
 
 	bool _ensure(RenderingDevice *p_rd);
 	void _ensure_targets(RenderingDevice *p_rd, const Size2i &p_frame);
 	void _free_targets(RenderingDevice *p_rd);
-	void _dispatch(RenderingDevice *p_rd, int p_pass, const Vector<RD::Uniform> &p_uniforms, const Size2i &p_size, const void *p_push, uint32_t p_push_size);
+	void _draw(RenderingDevice *p_rd, int p_pass, const Vector<RD::Uniform> &p_uniforms, const RID &p_target, const void *p_push, uint32_t p_push_size, bool p_add = false);
 	void _composite(RenderingDevice *p_rd, const RID &p_color, const RID &p_bloom, const RID &p_dirt, const void *p_push, uint32_t p_push_size);
 	void _render(int p_callback_type, const RenderData *p_render_data);
-	void _render_view(RenderingDevice *p_rd, const Snapshot &p_dirt, float p_luminance, const Size2i &p_frame, const RID &p_color, const RID &p_dirt_texture, const RID &p_light, bool p_add);
+	void _render_view(RenderingDevice *p_rd, const Snapshot &p_dirt, float p_luminance, const Size2i &p_frame, const RID &p_color, const RID &p_dirt_texture, const RID &p_light, bool p_add, uint32_t p_view, bool p_keep);
 
 protected:
 	static void _bind_methods() {}

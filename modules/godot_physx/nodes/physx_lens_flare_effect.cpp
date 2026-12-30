@@ -37,11 +37,13 @@
 #include "core/object/callable_mp.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/resources/3d/world_3d.h"
+#include "servers/rendering/renderer_compositor.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_data_rd.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/render_data.h"
 
 Mutex PhysXLensFlareEffect::mutex;
@@ -51,6 +53,19 @@ HashMap<ObjectID, int> PhysXLensFlareEffect::worlds;
 namespace {
 
 HashMap<ObjectID, Ref<PhysXLensFlareEffect>> shared_effects; // per world, under the mutex (gas_backdrop reads it on the render thread)
+
+// The start of every pass, spliced in at @FULLSCREEN@: a triangle over the whole target. Drawn rather than computed: the
+// Mobile renderer's color buffer can't be a storage image, and between other draws it costs half the time.
+const char *FULLSCREEN = R"(
+#[vertex]
+#version 450
+void main() {
+	vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+	gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+#[fragment]
+#version 450
+)";
 
 // Shared by every pass, spliced in at @PARAMS@ (a push constant).
 const char *PARAMS = R"(
@@ -67,18 +82,11 @@ layout(push_constant, std430) uniform Params {
 const char *SHADERS[6] = {
 	// PASS_PREPARE: the frame's bright light, a quarter of its size, eased in over the threshold range.
 	R"(
-#[compute]
-#version 450
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-@PARAMS@
+@FULLSCREEN@@PARAMS@
 layout(set = 0, binding = 0) uniform sampler2D color_tex;
-layout(set = 0, binding = 1, rgba16f) uniform restrict writeonly image2D dst;
+layout(location = 0) out vec4 frag;
 void main() {
-	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-	if (any(greaterThanEqual(px, p.size.xy))) {
-		return;
-	}
-	vec2 uv = (vec2(px) + 0.5) / vec2(p.size.xy);
+	vec2 uv = gl_FragCoord.xy / vec2(p.size.xy);
 	vec2 t = 1.0 / vec2(p.size.zw);
 	vec3 c = (texture(color_tex, uv + t * vec2(-1.0, -1.0)).rgb + texture(color_tex, uv + t * vec2(1.0, -1.0)).rgb +
 					 texture(color_tex, uv + t * vec2(-1.0, 1.0)).rgb + texture(color_tex, uv + t * vec2(1.0, 1.0)).rgb) *
@@ -86,61 +94,44 @@ void main() {
 	float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
 	float amount = clamp((lum - p.misc.x) / p.misc.y, 0.0, 1.0);
 	// Capped, so one blazing pixel doesn't flood the ghosts.
-	imageStore(dst, px, vec4(min(c * amount, vec3(32.0)), 1.0));
+	frag = vec4(min(c * amount, vec3(32.0)), 1.0);
 }
 )",
 	// PASS_DOWN: half the size, blurred on the way (the center and four diagonal taps).
 	R"(
-#[compute]
-#version 450
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-@PARAMS@
+@FULLSCREEN@@PARAMS@
 layout(set = 0, binding = 0) uniform sampler2D src;
-layout(set = 0, binding = 1, rgba16f) uniform restrict writeonly image2D dst;
+layout(location = 0) out vec4 frag;
 void main() {
-	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-	if (any(greaterThanEqual(px, p.size.xy))) {
-		return;
-	}
-	vec2 uv = (vec2(px) + 0.5) / vec2(p.size.xy);
+	vec2 uv = gl_FragCoord.xy / vec2(p.size.xy);
 	vec2 h = 1.0 / vec2(p.size.zw);
 	vec3 sum = texture(src, uv).rgb * 4.0;
 	sum += texture(src, uv + vec2(-h.x, -h.y)).rgb + texture(src, uv + vec2(h.x, -h.y)).rgb;
 	sum += texture(src, uv + vec2(-h.x, h.y)).rgb + texture(src, uv + vec2(h.x, h.y)).rgb;
-	imageStore(dst, px, vec4(sum / 8.0, 1.0));
+	frag = vec4(sum / 8.0, 1.0);
 }
 )",
 	// PASS_UP: back to an eighth of the frame, a tent of eight taps: the softened bright light.
 	R"(
-#[compute]
-#version 450
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-@PARAMS@
+@FULLSCREEN@@PARAMS@
 layout(set = 0, binding = 0) uniform sampler2D src;
-layout(set = 0, binding = 1, rgba16f) uniform restrict writeonly image2D dst;
+layout(location = 0) out vec4 frag;
 void main() {
-	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-	if (any(greaterThanEqual(px, p.size.xy))) {
-		return;
-	}
-	vec2 uv = (vec2(px) + 0.5) / vec2(p.size.xy);
+	vec2 uv = gl_FragCoord.xy / vec2(p.size.xy);
 	vec2 h = 1.0 / vec2(p.size.zw);
 	vec3 sum = texture(src, uv + vec2(-2.0 * h.x, 0.0)).rgb + texture(src, uv + vec2(2.0 * h.x, 0.0)).rgb +
 			texture(src, uv + vec2(0.0, -2.0 * h.y)).rgb + texture(src, uv + vec2(0.0, 2.0 * h.y)).rgb;
 	sum += (texture(src, uv + vec2(-h.x, -h.y)).rgb + texture(src, uv + vec2(h.x, -h.y)).rgb +
 				   texture(src, uv + vec2(-h.x, h.y)).rgb + texture(src, uv + vec2(h.x, h.y)).rgb) *
 			2.0;
-	imageStore(dst, px, vec4(sum / 12.0, 1.0));
+	frag = vec4(sum / 12.0, 1.0);
 }
 )",
 	// PASS_GHOSTS: the ghosts and the halo, an eighth of the frame's size (copies of light blurred down to a sixteenth).
 	R"(
-#[compute]
-#version 450
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-@PARAMS@
+@FULLSCREEN@@PARAMS@
 layout(set = 0, binding = 0) uniform sampler2D src; // black outside
-layout(set = 0, binding = 1, rgba16f) uniform restrict writeonly image2D dst;
+layout(location = 0) out vec4 frag;
 layout(set = 0, binding = 2, std140) uniform Ghosts {
 	vec4 colors[8]; // rgb * a
 	vec4 scales[2];
@@ -162,11 +153,7 @@ vec3 split(vec2 uv, float shift) {
 }
 
 void main() {
-	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-	if (any(greaterThanEqual(px, p.size.xy))) {
-		return;
-	}
-	vec2 uv = (vec2(px) + 0.5) / vec2(p.size.xy);
+	vec2 uv = gl_FragCoord.xy / vec2(p.size.xy);
 	vec2 aspect = vec2(p.misc.w, 1.0);
 	vec2 from_center = uv - p.center.xy;
 
@@ -191,40 +178,25 @@ void main() {
 	float ring = smoothstep(p.halo.z, 1.0, clamp(r / (0.5 * p.misc.w), 0.0, 1.0) * 0.5 + 0.5);
 	vec3 halo = split(at, p.color.a) * ring * (0.1 * p.halo.x);
 
-	imageStore(dst, px, vec4(ghosts * p.ghost.x + halo, 1.0));
+	frag = vec4(ghosts * p.ghost.x + halo, 1.0);
 }
 )",
 	// PASS_LIGHT: into the light the Mobile renderer's tonemap pass adds to the frame (see RenderSceneBuffersRD::lens_light),
 	// in place of a pass over the full frame.
 	R"(
-#[compute]
-#version 450
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-@PARAMS@
+@FULLSCREEN@@PARAMS@
 layout(set = 0, binding = 0) uniform sampler2D flare;
-layout(set = 0, binding = 1, rgba16f) uniform restrict writeonly image2D dst;
+layout(location = 0) out vec4 frag;
 void main() {
-	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-	if (any(greaterThanEqual(px, p.size.xy))) {
-		return;
-	}
-	vec2 uv = (vec2(px) + 0.5) / vec2(p.size.xy);
+	vec2 uv = gl_FragCoord.xy / vec2(p.size.xy);
 	float border = 1.0 - smoothstep(0.8, 1.0, length((uv - 0.5) * 2.0) * 0.75);
-	imageStore(dst, px, vec4(texture(flare, uv).rgb * p.color.rgb * border, 1.0));
+	frag = vec4(texture(flare, uv).rgb * p.color.rgb * border, 1.0);
 }
 )",
 	// PASS_COMPOSITE: frame += flare * tint, drawn (blended) so the Mobile renderer's color buffer, which can't be a
 	// storage image, takes it too; faded toward the frame's border.
 	R"(
-#[vertex]
-#version 450
-void main() {
-	vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
-	gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
-}
-#[fragment]
-#version 450
-@PARAMS@
+@FULLSCREEN@@PARAMS@
 layout(set = 0, binding = 0) uniform sampler2D flare;
 layout(location = 0) out vec4 frag;
 void main() {
@@ -362,21 +334,16 @@ bool PhysXLensFlareEffect::_ensure(RenderingDevice *p_rd) {
 	for (int i = 0; i < PASS_COUNT; i++) {
 		Ref<RDShaderFile> file;
 		file.instantiate();
-		const String source = String(SHADERS[i]).replace("@PARAMS@", PARAMS);
+		const String source = String(SHADERS[i]).replace("@FULLSCREEN@", FULLSCREEN).replace("@PARAMS@", PARAMS);
 		ERR_FAIL_COND_V_MSG(physx_parse_shader(file, source) != OK, false, vformat("PhysXLensFlare3D: %s shader failed to compile.", PASS_NAMES[i]));
 		Ref<RDShaderSPIRV> spirv = file->get_spirv();
 		ERR_FAIL_COND_V(spirv.is_null(), false);
-		const bool raster = i == PASS_COMPOSITE;
-		for (RD::ShaderStage stage : raster ? Vector<RD::ShaderStage>({ RD::SHADER_STAGE_VERTEX, RD::SHADER_STAGE_FRAGMENT }) : Vector<RD::ShaderStage>({ RD::SHADER_STAGE_COMPUTE })) {
+		for (RD::ShaderStage stage : { RD::SHADER_STAGE_VERTEX, RD::SHADER_STAGE_FRAGMENT }) {
 			const String err = spirv->get_stage_compile_error(stage);
 			ERR_FAIL_COND_V_MSG(!err.is_empty(), false, vformat("PhysXLensFlare3D: %s shader: %s", PASS_NAMES[i], err));
 		}
 		shaders[i] = p_rd->shader_create_from_spirv(file->get_spirv_stages());
 		ERR_FAIL_COND_V(!shaders[i].is_valid(), false);
-		if (!raster) {
-			pipelines[i] = p_rd->compute_pipeline_create(shaders[i]);
-			ERR_FAIL_COND_V(!pipelines[i].is_valid(), false);
-		}
 	}
 	RD::SamplerState linear;
 	linear.mag_filter = RD::SAMPLER_FILTER_LINEAR;
@@ -395,17 +362,19 @@ bool PhysXLensFlareEffect::_ensure(RenderingDevice *p_rd) {
 }
 
 void PhysXLensFlareEffect::_free_targets(RenderingDevice *p_rd) {
-	for (RID *r : { &bright, &flare, &down[0], &down[1], &up[0] }) {
-		if (r->is_valid()) {
-			p_rd->free_rid(*r);
-			*r = RID();
+	for (Targets &t : targets) {
+		for (RID *r : { &t.bright, &t.flare, &t.down[0], &t.down[1], &t.up[0] }) {
+			if (r->is_valid()) {
+				p_rd->free_rid(*r);
+				*r = RID();
+			}
 		}
 	}
 	targets_for = Size2i();
 }
 
 void PhysXLensFlareEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i &p_frame) {
-	if (p_frame == targets_for && bright.is_valid()) {
+	if (p_frame == targets_for && targets[0].bright.is_valid()) {
 		return;
 	}
 	_free_targets(p_rd);
@@ -413,40 +382,51 @@ void PhysXLensFlareEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i &
 	quarter = halved(halved(p_frame));
 	RD::TextureFormat tf;
 	tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
-	tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+	tf.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
 	tf.width = quarter.x;
 	tf.height = quarter.y;
-	bright = p_rd->texture_create(tf, RD::TextureView());
+	for (Targets &t : targets) {
+		t.bright = p_rd->texture_create(tf, RD::TextureView());
+	}
 	Size2i size = quarter;
 	for (int i = 0; i < BLUR_LEVELS; i++) {
 		size = halved(size);
 		down_size[i] = size;
 		tf.width = size.x;
 		tf.height = size.y;
-		down[i] = p_rd->texture_create(tf, RD::TextureView());
-		if (i < BLUR_LEVELS - 1) {
-			up[i] = p_rd->texture_create(tf, RD::TextureView());
-		}
-		if (i == 0) {
-			flare = p_rd->texture_create(tf, RD::TextureView());
+		for (Targets &t : targets) {
+			t.down[i] = p_rd->texture_create(tf, RD::TextureView());
+			if (i < BLUR_LEVELS - 1) {
+				t.up[i] = p_rd->texture_create(tf, RD::TextureView());
+			}
+			if (i == 0) {
+				t.flare = p_rd->texture_create(tf, RD::TextureView());
+			}
 		}
 	}
 }
 
-void PhysXLensFlareEffect::_dispatch(RenderingDevice *p_rd, int p_pass, const Vector<RD::Uniform> &p_uniforms, const Size2i &p_size, const void *p_push, uint32_t p_push_size) {
+void PhysXLensFlareEffect::_draw(RenderingDevice *p_rd, int p_pass, const Vector<RD::Uniform> &p_uniforms, const RID &p_target, const void *p_push, uint32_t p_push_size) {
+	const RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache(p_target);
+	ERR_FAIL_COND(!framebuffer.is_valid());
+	if (!pipelines[p_pass].is_valid()) { // all targets are of one format
+		RD::PipelineColorBlendState blend;
+		blend.attachments.push_back(RD::PipelineColorBlendState::Attachment());
+		pipelines[p_pass] = p_rd->render_pipeline_create(shaders[p_pass], p_rd->framebuffer_get_format(framebuffer), RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend);
+		ERR_FAIL_COND(!pipelines[p_pass].is_valid());
+	}
 	const RID set = p_rd->uniform_set_create(p_uniforms, shaders[p_pass], 0);
 	ERR_FAIL_COND(!set.is_valid());
-	// Its own compute list per pass: the next pass then sees this one's writes.
-	const RD::ComputeListID list = p_rd->compute_list_begin();
-	p_rd->compute_list_bind_compute_pipeline(list, pipelines[p_pass]);
-	p_rd->compute_list_bind_uniform_set(list, set, 0);
-	p_rd->compute_list_set_push_constant(list, p_push, p_push_size);
-	p_rd->compute_list_dispatch(list, (p_size.x + 7) / 8, (p_size.y + 7) / 8, 1);
-	p_rd->compute_list_end();
+	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_IGNORE_COLOR_ALL);
+	p_rd->draw_list_bind_render_pipeline(list, pipelines[p_pass]);
+	p_rd->draw_list_bind_uniform_set(list, set, 0);
+	p_rd->draw_list_set_push_constant(list, p_push, p_push_size);
+	p_rd->draw_list_draw(list, false, 1, 3);
+	p_rd->draw_list_end();
 	p_rd->free_rid(set);
 }
 
-void PhysXLensFlareEffect::_composite(RenderingDevice *p_rd, const RID &p_color, const void *p_push, uint32_t p_push_size) {
+void PhysXLensFlareEffect::_composite(RenderingDevice *p_rd, const RID &p_color, const RID &p_flare, const void *p_push, uint32_t p_push_size) {
 	const RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache(p_color);
 	ERR_FAIL_COND(!framebuffer.is_valid());
 	const RD::FramebufferFormatID format = p_rd->framebuffer_get_format(framebuffer);
@@ -469,7 +449,7 @@ void PhysXLensFlareEffect::_composite(RenderingDevice *p_rd, const RID &p_color,
 		ERR_FAIL_COND(!created.is_valid());
 		pipeline = &composite_pipelines.insert(format, created)->value;
 	}
-	const RID set = p_rd->uniform_set_create(Vector<RD::Uniform>({ RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, flare })) }), shaders[PASS_COMPOSITE], 0);
+	const RID set = p_rd->uniform_set_create(Vector<RD::Uniform>({ RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, p_flare })) }), shaders[PASS_COMPOSITE], 0);
 	ERR_FAIL_COND(!set.is_valid());
 	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL);
 	p_rd->draw_list_bind_render_pipeline(list, *pipeline);
@@ -508,6 +488,11 @@ void PhysXLensFlareEffect::_render(int p_callback_type, const RenderData *p_rend
 	if (frame.x < 8 || frame.y < 8 || !buffers->get_internal_texture().is_valid()) {
 		return;
 	}
+	const bool in_tonemap = !buffers->get_can_be_storage(); // the Mobile renderer
+	const uint64_t now = RSG::rasterizer->get_frame_number();
+	const bool keep = in_tonemap && frame == targets_for && kept_for == buffers && kept_frame + 1 == now && now % 2 == 0;
+	kept_for = buffers;
+	kept_frame = now;
 	_ensure_targets(rd, frame);
 
 	GhostData ghosts = {};
@@ -546,7 +531,6 @@ void PhysXLensFlareEffect::_render(int p_callback_type, const RenderData *p_rend
 	// direction for both, so their ghosts agree (through their own centers
 	// they'd land on opposite sides, at a depth that doesn't fuse).
 	const uint32_t view_count = MAX(buffers->get_view_count(), 1u);
-	const bool in_tonemap = !buffers->get_can_be_storage(); // the Mobile renderer
 	RenderSceneDataRD *scene = Object::cast_to<RenderSceneDataRD>(p_render_data->get_render_scene_data());
 	for (uint32_t v = 0; v < view_count; v++) {
 		const RID color = view_count > 1 ? buffers->get_internal_texture(v) : buffers->get_internal_texture();
@@ -564,20 +548,24 @@ void PhysXLensFlareEffect::_render(int p_callback_type, const RenderData *p_rend
 		}
 		RID light;
 		if (in_tonemap) {
-			buffers->create_texture(SNAME("lens"), SNAME("light"), RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1, quarter);
+			buffers->create_texture(SNAME("lens"), SNAME("light"), RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1, quarter);
 			light = buffers->get_texture_slice(SNAME("lens"), SNAME("light"), v, 0);
 		}
-		_render_view(rd, frame, color, light, &push, sizeof(push));
+		_render_view(rd, frame, color, light, &push, sizeof(push), v, keep);
 	}
 	if (in_tonemap) {
 		buffers->lens_light = buffers->get_texture(SNAME("lens"), SNAME("light"));
 	}
 }
 
-void PhysXLensFlareEffect::_render_view(RenderingDevice *p_rd, const Size2i &p_frame, const RID &p_color, const RID &p_light, const void *p_push, uint32_t p_push_size) {
+void PhysXLensFlareEffect::_render_view(RenderingDevice *p_rd, const Size2i &p_frame, const RID &p_color, const RID &p_light, const void *p_push, uint32_t p_push_size, uint32_t p_view, bool p_keep) {
 	RenderingDevice *rd = p_rd;
 	const Size2i frame = p_frame;
 	const RID color = p_color;
+	const RID bright = targets[p_view % 2].bright;
+	const RID flare = targets[p_view % 2].flare;
+	const RID *down = targets[p_view % 2].down;
+	const RID *up = targets[p_view % 2].up;
 	ERR_FAIL_COND(p_push_size != sizeof(Push));
 	Push push = *(const Push *)p_push;
 	auto sized = [&](const Size2i &p_out, const Size2i &p_in) {
@@ -586,35 +574,37 @@ void PhysXLensFlareEffect::_render_view(RenderingDevice *p_rd, const Size2i &p_f
 		push.size[2] = p_in.x;
 		push.size[3] = p_in.y;
 	};
-	sized(quarter, frame);
-	_dispatch(rd, PASS_PREPARE, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, color })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, bright) }, quarter, &push, sizeof(push));
-	// Down to a sixteenth of the frame, then back up to an eighth.
 	auto sampled = [&](const RID &p_texture) {
 		return RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, p_texture }));
 	};
-	RID from = bright;
-	Size2i from_size = quarter;
-	for (int i = 0; i < BLUR_LEVELS; i++) {
-		sized(down_size[i], from_size);
-		_dispatch(rd, PASS_DOWN, { sampled(from), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, down[i]) }, down_size[i], &push, sizeof(push));
-		from = down[i];
-		from_size = down_size[i];
+	if (!p_keep) {
+		sized(quarter, frame);
+		_draw(rd, PASS_PREPARE, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, color })) }, bright, &push, sizeof(push));
+		// Down to a sixteenth of the frame, then back up to an eighth.
+		RID from = bright;
+		Size2i from_size = quarter;
+		for (int i = 0; i < BLUR_LEVELS; i++) {
+			sized(down_size[i], from_size);
+			_draw(rd, PASS_DOWN, { sampled(from) }, down[i], &push, sizeof(push));
+			from = down[i];
+			from_size = down_size[i];
+		}
+		for (int i = BLUR_LEVELS - 2; i >= 0; i--) {
+			const RID to = up[i];
+			const Size2i to_size = down_size[i];
+			sized(to_size, from_size);
+			_draw(rd, PASS_UP, { sampled(from) }, to, &push, sizeof(push));
+			from = to;
+			from_size = to_size;
+		}
+		sized(down_size[0], down_size[0]);
+		_draw(rd, PASS_GHOSTS, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ border_sampler, up[0] })), RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 2, ghost_buffer) }, flare, &push, sizeof(push));
 	}
-	for (int i = BLUR_LEVELS - 2; i >= 0; i--) {
-		const RID to = up[i];
-		const Size2i to_size = down_size[i];
-		sized(to_size, from_size);
-		_dispatch(rd, PASS_UP, { sampled(from), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, to) }, to_size, &push, sizeof(push));
-		from = to;
-		from_size = to_size;
-	}
-	sized(down_size[0], down_size[0]);
-	_dispatch(rd, PASS_GHOSTS, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ border_sampler, up[0] })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, flare), RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 2, ghost_buffer) }, down_size[0], &push, sizeof(push));
 	if (p_light.is_valid()) {
 		sized(quarter, down_size[0]);
-		_dispatch(rd, PASS_LIGHT, { sampled(flare), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, p_light) }, quarter, &push, sizeof(push));
+		_draw(rd, PASS_LIGHT, { sampled(flare) }, p_light, &push, sizeof(push));
 		return;
 	}
 	sized(frame, down_size[0]);
-	_composite(rd, color, &push, sizeof(push));
+	_composite(rd, color, flare, &push, sizeof(push));
 }

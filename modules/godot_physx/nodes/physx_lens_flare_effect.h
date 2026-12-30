@@ -89,30 +89,37 @@ private:
 		PASS_COUNT,
 	};
 	RID shaders[PASS_COUNT];
-	RID pipelines[PASS_COUNT]; // the compute passes'
+	RID pipelines[PASS_COUNT]; // all but the composite
 	HashMap<int64_t, RID> composite_pipelines; // per framebuffer format
 	RID linear_sampler;
 	RID border_sampler; // black outside the image: a ghost reaching past the frame adds nothing
 	RID ghost_buffer; // the ghosts' colors and scales
 	bool failed = false;
-	RID bright; // quarter size: the bright light
 	// Blurred well past the light's own shape on the way down and back up, the way a real lens's reflections are
 	// out of focus: a ghost is then a soft round blob, not a copy of whatever shape the light has.
 	static constexpr int BLUR_LEVELS = 2;
-	RID down[BLUR_LEVELS]; // an eighth, a sixteenth
-	RID up[BLUR_LEVELS - 1]; // an eighth: the softened bright light the ghosts copy
+	// One set for each eye, so the GPU can work on both at the same time.
+	struct Targets {
+		RID bright; // quarter size: the bright light
+		RID down[BLUR_LEVELS]; // an eighth, a sixteenth
+		RID up[BLUR_LEVELS - 1]; // an eighth: the softened bright light the ghosts copy
+		RID flare; // an eighth: ghosts and halo
+	} targets[2];
 	Size2i down_size[BLUR_LEVELS];
-	RID flare; // an eighth: ghosts and halo
 	Size2i quarter;
 	Size2i targets_for;
+	// Mobile renderer: lens flare and lens dirt take turns, one in each frame. The other shows its light of the frame before,
+	// so blurred that one frame doesn't show. Only while the same picture follows itself.
+	const void *kept_for = nullptr;
+	uint64_t kept_frame = 0;
 
 	bool _ensure(RenderingDevice *p_rd);
 	void _ensure_targets(RenderingDevice *p_rd, const Size2i &p_frame);
 	void _free_targets(RenderingDevice *p_rd);
-	void _dispatch(RenderingDevice *p_rd, int p_pass, const Vector<RD::Uniform> &p_uniforms, const Size2i &p_size, const void *p_push, uint32_t p_push_size);
-	void _composite(RenderingDevice *p_rd, const RID &p_color, const void *p_push, uint32_t p_push_size);
+	void _draw(RenderingDevice *p_rd, int p_pass, const Vector<RD::Uniform> &p_uniforms, const RID &p_target, const void *p_push, uint32_t p_push_size);
+	void _composite(RenderingDevice *p_rd, const RID &p_color, const RID &p_flare, const void *p_push, uint32_t p_push_size);
 	void _render(int p_callback_type, const RenderData *p_render_data);
-	void _render_view(RenderingDevice *p_rd, const Size2i &p_frame, const RID &p_color, const RID &p_light, const void *p_push, uint32_t p_push_size);
+	void _render_view(RenderingDevice *p_rd, const Size2i &p_frame, const RID &p_color, const RID &p_light, const void *p_push, uint32_t p_push_size, uint32_t p_view, bool p_keep);
 
 protected:
 	static void _bind_methods() {}
