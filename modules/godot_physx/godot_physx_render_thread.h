@@ -38,13 +38,17 @@
 // released on whichever thread lets go of it last (the main thread when a
 // node or Compositor drops it), but the RenderingDevice frees its resources
 // only on the render thread. Single-threaded rendering runs it right here.
+// Without p_wait it is only handed over: waiting also waits for the picture
+// that is being drawn. p_func then has to hold copies of all it needs.
 template <typename F>
-void godot_physx_run_on_render_thread(const F &p_func) {
+void godot_physx_run_on_render_thread(const F &p_func, bool p_wait = true) {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (rs == nullptr || rs->is_on_render_thread()) {
 		p_func();
 		return;
 	}
 	rs->call_on_render_thread(Callable(memnew(GodotPhysXQueuedCall<F>(p_func))));
-	rs->sync();
+	if (p_wait) {
+		rs->sync();
+	}
 }

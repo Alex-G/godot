@@ -1650,7 +1650,7 @@ void PhysXSkyAtmosphere3D::_update(bool p_force) {
 		if (rd != nullptr) {
 			g->compute(rd, p, tables);
 		}
-	});
+	}, false);
 	if (gpu->ready.is_set() && !sky_view_texture->get_texture_rd_rid().is_valid()) {
 		transmittance_texture->set_texture_rd_rid(gpu->transmittance);
 		sky_view_texture->set_texture_rd_rid(gpu->sky_view);
@@ -1927,7 +1927,7 @@ void PhysXSkyAtmosphere3D::_update_clouds() {
 		if (rd != nullptr) {
 			g->trace_clouds(rd, b, size, shadows, id);
 		}
-	});
+	}, false);
 	if (cloud_shadows) {
 		if (shadow_effect.is_null()) {
 			shadow_effect.instantiate();
