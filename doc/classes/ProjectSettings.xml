@@ -3202,7 +3202,7 @@
 			Use 16 bits for the directional shadow depth map. Enabling this results in shadows having less precision and may result in shadow acne, but can lead to performance improvements on some devices.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/far_splits_in_turns" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], only one of the two farthest splits of a directional shadow with four splits is drawn in each frame, and the other one stays from the frame before. When the camera turns fast or jumps, or if more than one viewport or light has directional shadows, all are drawn. Shadows of things that move follow a frame later there.
+			If [code]true[/code], the nearest split of a directional shadow with four splits is drawn in each frame, the second one in every other frame and the two farthest ones in every fourth. In between they stay as they are. When the camera turns fast or jumps, or if more than one viewport or light has directional shadows, all are drawn. Shadows of things that move follow up to three frames later there.
 			[b]Note:[/b] This property is only supported in the Mobile renderer.
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/half_size_far_splits" type="bool" setter="" getter="" default="false">
