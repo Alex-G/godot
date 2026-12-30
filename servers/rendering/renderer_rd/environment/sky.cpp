@@ -1085,13 +1085,17 @@ void SkyRD::setup_sky(const RenderDataRD *p_render_data, const Size2i p_screen_s
 		}
 
 		const bool moved = shader_data->uses_position && !p_render_data->scene_data->cam_transform.origin.is_equal_approx(sky->prev_position);
-		if (shader_data->uses_time || material_data->uniform_set_updated || moved) {
-			// These change in every frame with clouds, but little: their light on things follows a few times a second.
+		sky->changes_in_a_row = material_data->uniform_set_updated ? sky->changes_in_a_row + 1 : 0;
+		material_data->uniform_set_updated = false;
+		sky->is_late = sky->is_late || shader_data->uses_time || sky->changes_in_a_row > 0 || moved;
+		if (sky->is_late) {
+			// Clouds change in every frame, but little: their light on things follows a few times a second. What is set only now and then does at once.
+			const bool is_new = sky->changes_in_a_row > 0 && sky->changes_in_a_row < 8;
 			const double pause = sky_mode == RSE::SKY_MODE_INCREMENTAL ? 0.25 : 1.0 / 30.0;
-			if (Math::abs(p_render_data->scene_data->time - sky->prev_time) > pause) {
+			if (is_new || Math::abs(p_render_data->scene_data->time - sky->prev_time) > pause) {
 				sky->prev_time = p_render_data->scene_data->time;
 				sky->prev_position = p_render_data->scene_data->cam_transform.origin;
-				material_data->uniform_set_updated = false;
+				sky->is_late = false;
 				sky->reflection.dirty = true;
 			}
 			RenderingServerDefault::redraw_request();
