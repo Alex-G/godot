@@ -56,7 +56,11 @@ void main() {
 }
 #[fragment]
 #version 450
+@SAMPLES@#ifdef SAMPLES
+layout(set = 0, binding = 0) uniform sampler2DMS depth_tex;
+#else
 layout(set = 0, binding = 0) uniform sampler2D depth_tex;
+#endif
 layout(set = 0, binding = 1) uniform sampler3D aerial_lut;
 layout(push_constant, std430) uniform Push {
 	mat4 inv_view_proj; // clip -> world (meters)
@@ -74,7 +78,11 @@ void main() {
 	if (z <= 0.0) {
 		discard;
 	}
+#ifdef SAMPLES
+	vec2 ndc = (vec2(q) + 0.5) / vec2(textureSize(depth_tex)) * 2.0 - 1.0;
+#else
 	vec2 ndc = (vec2(q) + 0.5) / vec2(textureSize(depth_tex, 0)) * 2.0 - 1.0;
+#endif
 	vec4 w = p.inv_view_proj * vec4(ndc, z, 1.0);
 	vec3 rel = (w.xyz / w.w - p.camera.xyz) * 0.001;
 	float dist = length(rel);
@@ -112,49 +120,50 @@ PhysXAerialPerspectiveEffect::PhysXAerialPerspectiveEffect() {
 }
 
 PhysXAerialPerspectiveEffect::~PhysXAerialPerspectiveEffect() {
-	const RID s = shader;
-	const RID smp = sampler;
-	LocalVector<RID> pipes;
-	for (const KeyValue<int64_t, RID> &kv : pipelines) {
-		pipes.push_back(kv.value);
+	LocalVector<RID> all; // the pipelines before their shaders
+	for (const HashMap<int64_t, RID> &its : pipelines) {
+		for (const KeyValue<int64_t, RID> &kv : its) {
+			all.push_back(kv.value);
+		}
 	}
-	godot_physx_run_on_render_thread([s, smp, pipes]() {
+	for (const RID &r : { shaders[0], shaders[1], sampler }) {
+		if (r.is_valid()) {
+			all.push_back(r);
+		}
+	}
+	godot_physx_run_on_render_thread([all]() {
 		RenderingDevice *rd = RenderingServer::get_singleton() ? RenderingServer::get_singleton()->get_rendering_device() : nullptr;
 		if (rd == nullptr) {
 			return;
 		}
-		for (const RID &r : pipes) {
+		for (const RID &r : all) {
 			rd->free_rid(r);
-		}
-		if (s.is_valid()) {
-			rd->free_rid(s);
-		}
-		if (smp.is_valid()) {
-			rd->free_rid(smp);
 		}
 	});
 }
 
 bool PhysXAerialPerspectiveEffect::_ensure(RenderingDevice *p_rd) {
-	if (shader.is_valid()) {
+	if (sampler.is_valid()) {
 		return true;
 	}
 	if (failed) {
 		return false;
 	}
 	failed = true;
-	Ref<RDShaderFile> file;
-	file.instantiate();
-	const String source = String(AERIAL_SHADER).replace("@AERIAL_LOOKUP@", physx_sky_clouds::AERIAL_LOOKUP);
-	ERR_FAIL_COND_V_MSG(physx_parse_shader(file, source) != OK, false, "PhysXSkyAtmosphere3D: the aerial perspective shader failed to parse.");
-	Ref<RDShaderSPIRV> spirv = file->get_spirv();
-	ERR_FAIL_COND_V(spirv.is_null(), false);
-	for (RD::ShaderStage stage : { RD::SHADER_STAGE_VERTEX, RD::SHADER_STAGE_FRAGMENT }) {
-		const String err = spirv->get_stage_compile_error(stage);
-		ERR_FAIL_COND_V_MSG(!err.is_empty(), false, vformat("PhysXSkyAtmosphere3D: the aerial perspective shader: %s", err));
+	for (int i = 0; i < 2; i++) {
+		Ref<RDShaderFile> file;
+		file.instantiate();
+		const String source = String(AERIAL_SHADER).replace("@SAMPLES@", i == 1 ? "#define SAMPLES\n" : "").replace("@AERIAL_LOOKUP@", physx_sky_clouds::AERIAL_LOOKUP);
+		ERR_FAIL_COND_V_MSG(physx_parse_shader(file, source) != OK, false, "PhysXSkyAtmosphere3D: the aerial perspective shader failed to parse.");
+		Ref<RDShaderSPIRV> spirv = file->get_spirv();
+		ERR_FAIL_COND_V(spirv.is_null(), false);
+		for (RD::ShaderStage stage : { RD::SHADER_STAGE_VERTEX, RD::SHADER_STAGE_FRAGMENT }) {
+			const String err = spirv->get_stage_compile_error(stage);
+			ERR_FAIL_COND_V_MSG(!err.is_empty(), false, vformat("PhysXSkyAtmosphere3D: the aerial perspective shader: %s", err));
+		}
+		shaders[i] = p_rd->shader_create_from_spirv(file->get_spirv_stages());
+		ERR_FAIL_COND_V(!shaders[i].is_valid(), false);
 	}
-	shader = p_rd->shader_create_from_spirv(file->get_spirv_stages());
-	ERR_FAIL_COND_V(!shader.is_valid(), false);
 	RD::SamplerState ss;
 	ss.mag_filter = RD::SAMPLER_FILTER_LINEAR;
 	ss.min_filter = RD::SAMPLER_FILTER_LINEAR;
@@ -224,7 +233,9 @@ void PhysXAerialPerspectiveEffect::_render(int p_callback_type, const RenderData
 		if (msaa) {
 			color = stereo ? buffers->get_color_msaa(v) : buffers->get_color_msaa();
 		}
-		const RID depth = stereo ? buffers->get_depth_texture(v) : buffers->get_depth_texture();
+		// Samples that nobody has merged yet stay so, one of them will do.
+		const bool samples = buffers->depth_waiting;
+		const RID depth = samples ? (stereo ? buffers->get_depth_msaa(v) : buffers->get_depth_msaa()) : (stereo ? buffers->get_depth_texture(v) : buffers->get_depth_texture());
 		if (!color.is_valid() || !depth.is_valid()) {
 			continue;
 		}
@@ -235,7 +246,7 @@ void PhysXAerialPerspectiveEffect::_render(int p_callback_type, const RenderData
 		const RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache(color);
 		ERR_FAIL_COND(!framebuffer.is_valid());
 		const RD::FramebufferFormatID format = rd->framebuffer_get_format(framebuffer);
-		RID *pipeline = pipelines.getptr(format);
+		RID *pipeline = pipelines[samples].getptr(format);
 		if (pipeline == nullptr) {
 			// frame * transmittance + the air's light.
 			RD::PipelineColorBlendState blend;
@@ -250,14 +261,14 @@ void PhysXAerialPerspectiveEffect::_render(int p_callback_type, const RenderData
 			blend.attachments.push_back(attachment);
 			RD::PipelineMultisampleState multisample;
 			multisample.sample_count = rd->framebuffer_format_get_texture_samples(format);
-			const RID created = rd->render_pipeline_create(shader, format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), multisample, RD::PipelineDepthStencilState(), blend);
+			const RID created = rd->render_pipeline_create(shaders[samples], format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), multisample, RD::PipelineDepthStencilState(), blend);
 			ERR_FAIL_COND(!created.is_valid());
-			pipeline = &pipelines.insert(format, created)->value;
+			pipeline = &pipelines[samples].insert(format, created)->value;
 		}
 		Vector<RD::Uniform> uniforms;
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ sampler, depth })));
 		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ sampler, pm.aerial })));
-		const RID set = rd->uniform_set_create(uniforms, shader, 0);
+		const RID set = rd->uniform_set_create(uniforms, shaders[samples], 0);
 		ERR_FAIL_COND(!set.is_valid());
 		const RD::DrawListID list = rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL);
 		rd->draw_list_bind_render_pipeline(list, *pipeline);

@@ -42,6 +42,7 @@
 class Camera3D;
 class World3D;
 class RenderData;
+class RenderSceneBuffersRD;
 
 // Draws PhysXLightShafts3D's sun shafts into the frame, after transparent
 // geometry and after Flow's gas (the liquid is in the depth by then; the gas
@@ -106,7 +107,7 @@ private:
 	void _free_targets(RenderingDevice *p_rd);
 	void _dispatch(RenderingDevice *p_rd, int p_pass, const Vector<RD::Uniform> &p_uniforms, const Size2i &p_size, const void *p_push, uint32_t p_push_size);
 	void _composite(RenderingDevice *p_rd, const RID &p_color, const RID &p_shafts, const RID &p_depth, const void *p_push, uint32_t p_push_size);
-	void _render_view(RenderingDevice *p_rd, const Snapshot &p_shafts, const Size2i &p_frame, const RID &p_color, const RID &p_depth, const RID &p_backdrop, const Transform3D &p_camera, const Projection &p_projection, const Vector3 &p_eye_offset, float p_luminance);
+	void _render_view(RenderingDevice *p_rd, const Snapshot &p_shafts, const Size2i &p_frame, const RID &p_color, RenderSceneBuffersRD *p_buffers, uint32_t p_view, const RID &p_backdrop, const Transform3D &p_camera, const Projection &p_projection, const Vector3 &p_eye_offset, float p_luminance);
 	void _render(int p_callback_type, const RenderData *p_render_data);
 
 protected:

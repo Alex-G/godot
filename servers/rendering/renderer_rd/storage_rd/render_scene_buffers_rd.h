@@ -282,6 +282,10 @@ public:
 		return get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_COLOR_MSAA, p_layer, 0);
 	}
 
+	// With rendering/driver/depth_buffer/merge_samples_on_demand (Mobile renderer): true while the depth buffer's samples
+	// are not merged yet. Whoever asks for the depth texture gets that done; who can read samples takes get_depth_msaa().
+	bool depth_waiting = false;
+	void merge_depth();
 	bool has_depth_texture();
 	RID get_depth_texture();
 	RID get_depth_texture(const uint32_t p_layer);

@@ -33,6 +33,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/object/class_db.h"
+#include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server.h" // IWYU pragma: keep // Needed to bind RSE enums.
@@ -603,6 +604,16 @@ Ref<RenderBufferCustomDataRD> RenderSceneBuffersRD::get_custom_data(const String
 
 // Depth texture
 
+void RenderSceneBuffersRD::merge_depth() {
+	depth_waiting = false;
+	RD::FramebufferPass pass;
+	pass.depth_attachment = 0;
+	pass.depth_resolve_attachment = 1;
+	const RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache_multipass(Vector<RID>({ get_depth_msaa(), get_texture(RB_SCOPE_BUFFERS, RB_TEX_DEPTH) }), Vector<RD::FramebufferPass>({ pass }), view_count);
+	RD::get_singleton()->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL); // An empty pass: its end merges the samples.
+	RD::get_singleton()->draw_list_end();
+}
+
 bool RenderSceneBuffersRD::has_depth_texture() {
 	if (render_target.is_null()) {
 		// not applicable when there is no render target (likely this is for a reflection probe)
@@ -629,6 +640,9 @@ RID RenderSceneBuffersRD::get_depth_texture() {
 	if (depth.is_valid()) {
 		return depth;
 	} else {
+		if (depth_waiting) {
+			merge_depth();
+		}
 		return get_texture(RB_SCOPE_BUFFERS, RB_TEX_DEPTH);
 	}
 }
@@ -639,6 +653,9 @@ RID RenderSceneBuffersRD::get_depth_texture(const uint32_t p_layer) {
 	if (depth_slice.is_valid()) {
 		return depth_slice;
 	} else {
+		if (depth_waiting) {
+			merge_depth();
+		}
 		return get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_DEPTH, p_layer, 0);
 	}
 }

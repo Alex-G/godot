@@ -477,7 +477,7 @@ void PhysXLightShaftsEffect::_render(int p_callback_type, const RenderData *p_re
 		return;
 	}
 	const Size2i frame = buffers->get_internal_size();
-	if (frame.x <= 0 || frame.y <= 0 || !buffers->get_internal_texture().is_valid() || !buffers->get_depth_texture().is_valid()) {
+	if (frame.x <= 0 || frame.y <= 0 || !buffers->get_internal_texture().is_valid() || !buffers->has_depth_texture()) {
 		return;
 	}
 	if (scene->get_cam_projection().is_orthogonal() || s.light_direction.is_zero_approx()) {
@@ -491,21 +491,19 @@ void PhysXLightShaftsEffect::_render(int p_callback_type, const RenderData *p_re
 	for (uint32_t v = 0; v < MIN(view_count, MAX_VIEWS); v++) {
 		const bool stereo = view_count > 1;
 		const RID color = stereo ? buffers->get_internal_texture(v) : buffers->get_internal_texture();
-		const RID depth = stereo ? buffers->get_depth_texture(v) : buffers->get_depth_texture();
-		if (!color.is_valid() || !depth.is_valid()) {
+		if (!color.is_valid()) {
 			continue;
 		}
 		const RID backdrop_view = (gas & (1u << v)) && backdrop_size == frame ? backdrop[v] : RID();
-		_render_view(rd, s, frame, color, depth, backdrop_view, scene->get_cam_transform(), stereo ? scene->get_view_projection(v) : scene->get_cam_projection(), stereo ? scene->get_view_eye_offset(v) : Vector3(), luminance);
+		_render_view(rd, s, frame, color, buffers, v, backdrop_view, scene->get_cam_transform(), stereo ? scene->get_view_projection(v) : scene->get_cam_projection(), stereo ? scene->get_view_eye_offset(v) : Vector3(), luminance);
 	}
 }
 
-void PhysXLightShaftsEffect::_render_view(RenderingDevice *p_rd, const Snapshot &p_shafts, const Size2i &p_frame, const RID &p_color, const RID &p_depth, const RID &p_backdrop, const Transform3D &p_camera, const Projection &p_projection, const Vector3 &p_eye_offset, float p_luminance) {
+void PhysXLightShaftsEffect::_render_view(RenderingDevice *p_rd, const Snapshot &p_shafts, const Size2i &p_frame, const RID &p_color, RenderSceneBuffersRD *p_buffers, uint32_t p_view, const RID &p_backdrop, const Transform3D &p_camera, const Projection &p_projection, const Vector3 &p_eye_offset, float p_luminance) {
 	RenderingDevice *rd = p_rd;
 	const Snapshot &s = p_shafts;
 	const Size2i frame = p_frame;
 	const RID color = p_color;
-	const RID depth = p_depth;
 	const Projection proj = p_projection;
 
 	// The sun's place on screen: the direction toward it, projected (a
@@ -522,6 +520,10 @@ void PhysXLightShaftsEffect::_render_view(RenderingDevice *p_rd, const Snapshot 
 	if (fade <= 0.0) {
 		return;
 	}
+
+	// Only now that there is something to draw: asking for it may have the samples of the depth merged.
+	const RID depth = p_buffers->get_view_count() > 1 ? p_buffers->get_depth_texture(p_view) : p_buffers->get_depth_texture();
+	ERR_FAIL_COND(!depth.is_valid());
 
 	const Size2i half((frame.x + 1) / 2, (frame.y + 1) / 2);
 	_ensure_targets(rd, half);

@@ -66,9 +66,9 @@ private:
 	Params params;
 
 	bool failed = false;
-	RID shader;
+	RID shaders[2]; // from the depth, and from the first of its samples
 	RID sampler;
-	HashMap<int64_t, RID> pipelines; // per framebuffer format
+	HashMap<int64_t, RID> pipelines[2]; // per framebuffer format
 
 	bool _ensure(RenderingDevice *p_rd);
 	void _render(int p_callback_type, const RenderData *p_render_data);

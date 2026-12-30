@@ -48,6 +48,7 @@ protected:
 private:
 	static RenderForwardMobile *singleton;
 
+	bool merge_depth_on_demand = false;
 	bool nearest_opaque_first = false;
 
 	/* Scene Shader */
