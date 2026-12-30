@@ -451,6 +451,7 @@ private:
 		int size = 0;
 		bool use_16_bits = true;
 		bool half_size_far_splits = false;
+		bool far_splits_in_turns = false;
 		int current_light = 0;
 	} directional_shadow;
 
@@ -1177,6 +1178,7 @@ public:
 	virtual void directional_shadow_atlas_set_size(int p_size, bool p_16_bits = true) override;
 	virtual int get_directional_light_shadow_size(RID p_light_instance) override;
 	virtual bool has_half_size_far_splits() const override { return directional_shadow.half_size_far_splits; }
+	virtual bool has_far_splits_in_turns() const override { return directional_shadow.far_splits_in_turns; }
 	virtual void set_directional_shadow_count(int p_count) override;
 
 	Rect2i get_directional_shadow_rect();

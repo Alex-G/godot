@@ -214,5 +214,6 @@ public:
 	virtual void directional_shadow_atlas_set_size(int p_size, bool p_16_bits = true) = 0;
 	virtual int get_directional_light_shadow_size(RID p_light_instance) = 0;
 	virtual bool has_half_size_far_splits() const { return false; }
+	virtual bool has_far_splits_in_turns() const { return false; }
 	virtual void set_directional_shadow_count(int p_count) = 0;
 };

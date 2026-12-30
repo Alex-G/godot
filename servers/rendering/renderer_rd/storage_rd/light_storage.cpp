@@ -53,6 +53,7 @@ LightStorage::LightStorage() {
 	directional_shadow.size = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/size");
 	directional_shadow.use_16_bits = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/16_bits");
 	directional_shadow.half_size_far_splits = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/half_size_far_splits");
+	directional_shadow.far_splits_in_turns = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/far_splits_in_turns") && OS::get_singleton()->get_current_rendering_method() == "mobile";
 
 	using_lightmap_array = true; // high end
 	if (using_lightmap_array) {
@@ -2797,6 +2798,8 @@ void LightStorage::update_directional_shadow_atlas() {
 		Vector<RID> fb_tex;
 		fb_tex.push_back(directional_shadow.depth);
 		directional_shadow.fb = RD::get_singleton()->framebuffer_create(fb_tex);
+		RD::get_singleton()->draw_list_begin(directional_shadow.fb, RD::DRAW_CLEAR_DEPTH, Vector<Color>(), 0.0f);
+		RD::get_singleton()->draw_list_end();
 	}
 }
 void LightStorage::directional_shadow_atlas_set_size(int p_size, bool p_16_bits) {

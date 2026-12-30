@@ -1107,6 +1107,7 @@ public:
 
 			} cascades[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES]; //max 4 cascades
 			uint32_t cascade_count;
+			int kept; // The cascade that stays as it was drawn in the last frame, or -1.
 
 		} shadows[RendererSceneRender::MAX_DIRECTIONAL_LIGHTS];
 
@@ -1127,6 +1128,16 @@ public:
 
 		Frustum frustum;
 	} cull;
+
+	// With far_splits_in_turns: whose shadows are in the atlas, and from where its two farthest cascades were drawn.
+	struct ShadowTurns {
+		RID viewport;
+		RID light_instance;
+		uint64_t frame = 0;
+		int last = 3;
+		Transform3D from[RendererSceneRender::MAX_DIRECTIONAL_LIGHT_CASCADES];
+		Projection projection;
+	} shadow_turns;
 
 	struct VisibilityCullData {
 		uint64_t viewport_mask;

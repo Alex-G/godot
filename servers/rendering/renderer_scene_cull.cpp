@@ -2227,7 +2227,17 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 	cull.shadows[p_shadow_index].light_instance = light->instance;
 	cull.shadows[p_shadow_index].caster_mask = RSG::light_storage->light_get_shadow_caster_mask(p_instance->base);
 
+	const bool in_turns = splits == 4 && !p_cam_orthogonal && RSG::light_storage->has_far_splits_in_turns();
+
 	for (int i = 0; i < splits; i++) {
+		if (i == cull.shadows[p_shadow_index].kept) {
+			continue;
+		}
+
+		// A cascade that is still used in the next frame has to reach a little further than what the camera sees now.
+		const real_t turn = in_turns && i > 1 ? 2.0 : 0.0; // Degrees to each side.
+		const real_t step = in_turns && i > 1 ? 0.3 : 0.0;
+
 		const real_t texture_size = i > 0 && RSG::light_storage->has_half_size_far_splits() ? light_texture_size / 2 : light_texture_size;
 		RENDER_TIMESTAMP("Cull DirectionalLight3D, Split " + itos(i));
 
@@ -2242,7 +2252,10 @@ void RendererSceneCull::_light_instance_setup_directional_shadow(int p_shadow_in
 			camera_matrix.set_orthogonal(vp_he.y * 2.0, aspect, distances[(i == 0 || !overlap) ? i : i - 1], distances[i + 1], false);
 		} else {
 			real_t fov = p_cam_projection.get_fov(); //this is actually yfov, because set aspect tries to keep it
-			camera_matrix.set_perspective(fov, aspect, distances[(i == 0 || !overlap) ? i : i - 1], distances[i + 1], true);
+			if (turn > 0.0) {
+				fov = MIN(fov + turn * 2.0, 175.0);
+			}
+			camera_matrix.set_perspective(fov, aspect, distances[(i == 0 || !overlap) ? i : i - 1] - step, distances[i + 1] + step, true);
 		}
 
 		Vector<Plane> receiver_frustum_planes = camera_matrix.get_projection_planes(p_cam_transform);
@@ -3270,6 +3283,9 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 
 			for (uint32_t j = 0; j < cull_data.cull->shadow_count; j++) {
 				for (uint32_t k = 0; k < cull_data.cull->shadows[j].cascade_count; k++) {
+					if (int(k) == cull_data.cull->shadows[j].kept) {
+						continue;
+					}
 					if (!light_culler->cull_directional_light(cull_data.scenario->instance_aabbs[i], j, k)) { // pass the cascade index
 						continue;
 					}
@@ -3415,7 +3431,32 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 		RSG::light_storage->set_directional_shadow_count(lights_with_shadow.size());
 
+		int kept = -1;
+		if (lights_with_shadow.size() > 0 && RSG::light_storage->has_far_splits_in_turns()) {
+			ShadowTurns &turns = shadow_turns;
+			const RID light_instance = static_cast<InstanceLightData *>(lights_with_shadow[0]->base_data)->instance;
+			const uint64_t frame = RSG::rasterizer->get_frame_number();
+			const Transform3D &from = p_camera_data->main_transform;
+			const int its = turns.last; // Drawn in the last frame, so the other one has its turn.
+
+			if (lights_with_shadow.size() == 1 && p_viewport.is_valid() && RSG::light_storage->light_directional_get_shadow_mode(lights_with_shadow[0]->base) == RSE::LIGHT_DIRECTIONAL_SHADOW_PARALLEL_4_SPLITS &&
+					turns.viewport == p_viewport && turns.light_instance == light_instance && turns.frame + 1 == frame && turns.projection == p_camera_data->main_projection &&
+					from.origin.distance_to(turns.from[its].origin) < 0.3 && from.basis.get_rotation_quaternion().angle_to(turns.from[its].basis.get_rotation_quaternion()) < Math::deg_to_rad(1.5)) {
+				kept = its;
+			}
+			turns.viewport = lights_with_shadow.size() == 1 ? p_viewport : RID();
+			turns.light_instance = light_instance;
+			turns.frame = frame;
+			turns.projection = p_camera_data->main_projection;
+			turns.last = its == 3 ? 2 : 3;
+			turns.from[turns.last] = from;
+			if (kept < 0) {
+				turns.from[its] = from;
+			}
+		}
+
 		for (int i = 0; i < lights_with_shadow.size(); i++) {
+			cull.shadows[i].kept = kept;
 			_light_instance_setup_directional_shadow(i, lights_with_shadow[i], p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect);
 		}
 	}
@@ -3511,6 +3552,9 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 		for (uint32_t i = 0; i < cull.shadow_count; i++) {
 			for (uint32_t j = 0; j < cull.shadows[i].cascade_count; j++) {
+				if (int(j) == cull.shadows[i].kept) {
+					continue;
+				}
 				const Cull::Shadow::Cascade &c = cull.shadows[i].cascades[j];
 				//			print_line("shadow " + itos(i) + " cascade " + itos(j) + " elements: " + itos(c.cull_result.size()));
 				RSG::light_storage->light_instance_set_shadow_transform(cull.shadows[i].light_instance, c.projection, c.transform, c.zfar, c.split, j, c.shadow_texel_size, c.bias_scale, c.range_begin, c.uv_scale);
