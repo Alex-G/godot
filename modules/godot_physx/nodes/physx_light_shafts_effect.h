@@ -90,12 +90,12 @@ private:
 	HashMap<int64_t, RID> composite_pipelines[2]; // per framebuffer format
 	RID linear_sampler;
 	bool failed = false;
-	// rgb the bloom, a how unblocked the light is: at half the frame's size, then
-	// at a quarter of it, ping-ponged by the blur passes.
+	// rgb the bloom, a how unblocked the light is: at a quarter of the
+	// frame's size, ping-ponged by the blur passes.
 	RID light;
 	RID blurred[2];
-	RID gas_cover; // half size: how much of each pixel is gas (written by the prepare pass)
-	Size2i half_size;
+	RID gas_cover; // quarter size: how much of each pixel is gas (written by the prepare pass)
+	Size2i quarter_size;
 	// The frame as it was before PhysXFlow3D drew its gas (see gas_backdrop()),
 	// one per view (an XR camera's eyes).
 	static constexpr uint32_t MAX_VIEWS = 2;

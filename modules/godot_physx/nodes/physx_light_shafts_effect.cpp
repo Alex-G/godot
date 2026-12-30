@@ -89,7 +89,7 @@ void main() {
 )";
 
 const char *SHADERS[3] = {
-	// PASS_PREPARE: how far the light gets through each (half-res) pixel, and the
+	// PASS_PREPARE: how far the light gets through each (quarter-res) pixel, and the
 	// bright sky there to bloom.
 	R"(
 @VERTEX@
@@ -115,12 +115,13 @@ void main() {
 		gas_dst = 0.0;
 		return;
 	}
-	// The least open of the frame's pixels under this one: a thin occluder
-	// (a branch, a railing) still blocks at half resolution.
-	ivec2 f = ivec2(px * 2);
+	// The least open of four of the frame's 16 pixels under this one, others of
+	// them in every other pixel: a thin occluder (a branch, a railing) still
+	// blocks at a quarter of the resolution, and the blur evens out the rest.
+	ivec2 f = ivec2(px * 4);
 	float open = 1.0;
 	for (int i = 0; i < 4; i++) {
-		ivec2 q = min(f + ivec2(i & 1, i >> 1), p.size.zw - 1);
+		ivec2 q = min(f + ivec2(i & 1, i >> 1) * 2 + ((px.x + px.y) & 1), p.size.zw - 1);
 		float z = texelFetch(depth_tex, q, 0).r;
 		// Reverse Z: 0 is the far plane (the sky). Geometry counts as more
 		// open the further away it is, out to the depth range.
@@ -421,15 +422,15 @@ void PhysXLightShaftsEffect::_free_targets(RenderingDevice *p_rd) {
 			*r = RID();
 		}
 	}
-	half_size = Size2i();
+	quarter_size = Size2i();
 }
 
 void PhysXLightShaftsEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i &p_size) {
-	if (p_size == half_size && light.is_valid()) {
+	if (p_size == quarter_size && light.is_valid()) {
 		return;
 	}
 	_free_targets(p_rd);
-	half_size = p_size;
+	quarter_size = p_size;
 	RD::TextureFormat tf;
 	tf.width = p_size.x;
 	tf.height = p_size.y;
@@ -439,8 +440,6 @@ void PhysXLightShaftsEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i
 	tf.format = RD::DATA_FORMAT_R16_SFLOAT;
 	gas_cover = p_rd->texture_create(tf, RD::TextureView());
 	tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
-	tf.width = (p_size.x + 1) / 2;
-	tf.height = (p_size.y + 1) / 2;
 	for (RID &r : blurred) {
 		r = p_rd->texture_create(tf, RD::TextureView());
 	}
@@ -547,8 +546,8 @@ void PhysXLightShaftsEffect::_render_view(RenderingDevice *p_rd, const Snapshot 
 	const RID depth = samples ? (stereo ? p_buffers->get_depth_msaa(p_view) : p_buffers->get_depth_msaa()) : (stereo ? p_buffers->get_depth_texture(p_view) : p_buffers->get_depth_texture());
 	ERR_FAIL_COND(!depth.is_valid());
 
-	const Size2i half((frame.x + 1) / 2, (frame.y + 1) / 2);
-	_ensure_targets(rd, half);
+	const Size2i quarter((frame.x + 3) / 4, (frame.y + 3) / 4);
+	_ensure_targets(rd, quarter);
 
 	Push push = {};
 	// Clip space back to positions around this eye: unprojecting gives them
@@ -577,8 +576,8 @@ void PhysXLightShaftsEffect::_render_view(RenderingDevice *p_rd, const Snapshot 
 	}
 	push.misc[2] = s.bloom_max_brightness;
 	push.misc[3] = s.occlusion_depth_range;
-	push.size[0] = half.x;
-	push.size[1] = half.y;
+	push.size[0] = quarter.x;
+	push.size[1] = quarter.y;
 	push.size[2] = frame.x;
 	push.size[3] = frame.y;
 
@@ -586,8 +585,6 @@ void PhysXLightShaftsEffect::_render_view(RenderingDevice *p_rd, const Snapshot 
 	// Three passes, each reaching SAMPLES times further: the last reaches the
 	// full ray length.
 	RID src = light;
-	push.size[0] = (half.x + 1) / 2;
-	push.size[1] = (half.y + 1) / 2;
 	for (int pass = 0; pass < 3; pass++) {
 		push.misc[1] = s.ray_length / (float)(pass == 0 ? SAMPLES * SAMPLES : (pass == 1 ? SAMPLES : 1));
 		_draw(rd, PASS_BLUR, false, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, src })) }, { blurred[pass % 2] }, &push, sizeof(push));
