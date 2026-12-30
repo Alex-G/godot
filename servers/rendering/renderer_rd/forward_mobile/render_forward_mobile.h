@@ -67,6 +67,7 @@ private:
 		RENDER_LIST_OPAQUE, //used for opaque objects
 		RENDER_LIST_ALPHA, //used for transparent objects
 		RENDER_LIST_DEPTH, //used for depth pre-pass alpha objects
+		RENDER_LIST_OPAQUE_DEPTH, //used for opaque objects whose holes are cut in a depth pre-pass
 		RENDER_LIST_SECONDARY, //used for shadows and other objects
 		RENDER_LIST_MAX
 	};
@@ -287,7 +288,7 @@ private:
 		static_assert(std::is_trivially_destructible_v<InstanceData>);
 		static_assert(std::is_trivially_constructible_v<InstanceData>);
 
-		MultiUmaBuffer<1u> instance_buffer[RENDER_LIST_MAX] = { MultiUmaBuffer<1u>("RENDER_LIST_OPAQUE"), MultiUmaBuffer<1u>("RENDER_LIST_ALPHA"), MultiUmaBuffer<1u>("RENDER_LIST_DEPTH"), MultiUmaBuffer<1u>("RENDER_LIST_SECONDARY") };
+		MultiUmaBuffer<1u> instance_buffer[RENDER_LIST_MAX] = { MultiUmaBuffer<1u>("RENDER_LIST_OPAQUE"), MultiUmaBuffer<1u>("RENDER_LIST_ALPHA"), MultiUmaBuffer<1u>("RENDER_LIST_DEPTH"), MultiUmaBuffer<1u>("RENDER_LIST_OPAQUE_DEPTH"), MultiUmaBuffer<1u>("RENDER_LIST_SECONDARY") };
 		InstanceData *curr_gpu_ptr[RENDER_LIST_MAX] = {};
 
 		// !BAS! We need to change lightmaps, we're not going to do this with a buffer but pushing the used lightmap in
@@ -486,6 +487,7 @@ protected:
 			FLAG_USES_DOUBLE_SIDED_SHADOWS = 32768,
 			FLAG_USES_PARTICLE_TRAILS = 65536,
 			FLAG_USES_STENCIL = 131072,
+			FLAG_USES_OPAQUE_DEPTH_PREPASS = 262144,
 		};
 
 		union {
@@ -675,6 +677,7 @@ public:
 		bool uses_opaque = false;
 		bool uses_transparent = false;
 		bool uses_depth = false;
+		bool uses_depth_prepass = false;
 		bool can_use_lightmap = false;
 	};
 

@@ -421,6 +421,7 @@ void RenderForwardMobile::mesh_generate_pipelines(RID p_mesh, bool p_background_
 		surface.uses_opaque = !material->shader_data->uses_alpha_pass();
 		surface.uses_transparent = material->shader_data->uses_alpha_pass();
 		surface.uses_depth = surface.uses_opaque || (surface.uses_transparent && material->shader_data->uses_depth_in_alpha_pass());
+		surface.uses_depth_prepass = material->shader_data->uses_opaque_depth_prepass();
 		surface.can_use_lightmap = mesh_storage->mesh_surface_get_format(mesh_surface) & RSE::ARRAY_FORMAT_TEX_UV2;
 		_mesh_compile_pipelines_for_surface(surface, global_pipeline_data_required, RSE::PIPELINE_SOURCE_MESH, &pipeline_pairs);
 	}
@@ -975,11 +976,13 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		render_list[RENDER_LIST_OPAQUE].sort_by_key();
 	}
 	render_list[RENDER_LIST_DEPTH].sort_by_key();
+	render_list[RENDER_LIST_OPAQUE_DEPTH].sort_by_depth();
 	render_list[RENDER_LIST_ALPHA].sort_by_reverse_depth_and_priority();
 
 	_fill_instance_data(RENDER_LIST_OPAQUE);
 	_fill_instance_data(RENDER_LIST_ALPHA);
 	_fill_instance_data(RENDER_LIST_DEPTH);
+	_fill_instance_data(RENDER_LIST_OPAQUE_DEPTH);
 
 	if (p_render_data->render_info) {
 		p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME] = p_render_data->instances->size();
@@ -1313,6 +1316,21 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 				copy_effects->copy_to_drawlist(draw_list, fb_format, texture, convert_to_linear, 2.0f);
 			}
+		}
+
+		if (render_list[RENDER_LIST_OPAQUE_DEPTH].elements.size() > 0) {
+			// First of all, so that it hides what is behind it from the color pass as well.
+			RD::get_singleton()->draw_command_begin_label("Opaque Depth Prepass");
+
+			RID depth_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE_DEPTH, nullptr, is_multiview, RID(), samplers);
+
+			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE_DEPTH].elements.ptr(), render_list[RENDER_LIST_OPAQUE_DEPTH].element_info.ptr(), render_list[RENDER_LIST_OPAQUE_DEPTH].elements.size(), reverse_cull, PASS_MODE_DEPTH, depth_uniform_set, base_specialization, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count);
+			render_list_params.framebuffer_format = fb_format;
+			render_list_params.subpass = RD::get_singleton()->draw_list_get_current_pass(); // Should now always be 0.
+
+			_render_list(draw_list, fb_format, &render_list_params, 0, render_list_params.element_count);
+
+			RD::get_singleton()->draw_command_end_label(); // Opaque Depth Prepass
 		}
 
 		if (render_list[RENDER_LIST_OPAQUE].elements.size() > 0) {
@@ -2286,6 +2304,7 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 		if (p_render_list == RENDER_LIST_OPAQUE) {
 			render_list[RENDER_LIST_ALPHA].clear(); //opaque fills alpha too
 			render_list[RENDER_LIST_DEPTH].clear(); //opaque fills depth too
+			render_list[RENDER_LIST_OPAQUE_DEPTH].clear();
 		}
 	}
 
@@ -2414,6 +2433,9 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 #endif
 				if (!force_alpha && (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE)) {
 					rl->add_element(surf);
+					if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_OPAQUE_DEPTH_PREPASS) {
+						render_list[RENDER_LIST_OPAQUE_DEPTH].add_element(surf);
+					}
 				}
 				if (force_alpha || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA)) {
 					render_list[RENDER_LIST_ALPHA].add_element(surf);
@@ -3018,6 +3040,9 @@ void RenderForwardMobile::_geometry_instance_add_surface_with_material(GeometryI
 		}
 	} else {
 		flags |= GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE;
+		if (p_material->shader_data->uses_opaque_depth_prepass()) {
+			flags |= GeometryInstanceSurfaceDataCache::FLAG_USES_OPAQUE_DEPTH_PREPASS;
+		}
 		flags |= GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH;
 		flags |= GeometryInstanceSurfaceDataCache::FLAG_PASS_SHADOW;
 	}
@@ -3497,6 +3522,11 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 				pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), RD::TextureSamples(p_global.target_samples), use_vrs, use_post_pass, use_hdr, p_global.use_depth_resolve, 1);
 				_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
 
+				if (p_surface.uses_depth_prepass) {
+					pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS;
+					_mesh_compile_pipeline_for_surface(p_surface.shader_shadow, p_surface.mesh_surface_shadow, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+				}
+
 				if (p_global.use_lightmaps && p_surface.can_use_lightmap) {
 					pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_LIGHTMAP_COLOR_PASS;
 					_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
@@ -3508,6 +3538,11 @@ void RenderForwardMobile::_mesh_compile_pipelines_for_surface(const SurfacePipel
 					pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_COLOR_PASS_MULTIVIEW;
 					pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), RD::TextureSamples(p_global.target_samples), use_vrs, use_post_pass, use_hdr, p_global.use_depth_resolve, view_count);
 					_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+
+					if (p_surface.uses_depth_prepass) {
+						pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_DEPTH_PASS_MULTIVIEW;
+						_mesh_compile_pipeline_for_surface(p_surface.shader_shadow, p_surface.mesh_surface_shadow, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+					}
 
 					if (p_global.use_lightmaps && p_surface.can_use_lightmap) {
 						pipeline_key.version = SceneShaderForwardMobile::SHADER_VERSION_LIGHTMAP_COLOR_PASS_MULTIVIEW;
@@ -3564,6 +3599,7 @@ void RenderForwardMobile::_mesh_generate_all_pipelines_for_surface_cache(Geometr
 	surface.uses_opaque = !uses_alpha_pass;
 	surface.uses_transparent = uses_alpha_pass;
 	surface.uses_depth = (p_surface_cache->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE | GeometryInstanceSurfaceDataCache::FLAG_PASS_SHADOW)) != 0;
+	surface.uses_depth_prepass = (p_surface_cache->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_OPAQUE_DEPTH_PREPASS) != 0;
 	surface.can_use_lightmap = p_surface_cache->owner->lightmap_instance.is_valid() || p_surface_cache->owner->lightmap_sh;
 	_mesh_compile_pipelines_for_surface(surface, p_global, RSE::PIPELINE_SOURCE_SURFACE);
 }

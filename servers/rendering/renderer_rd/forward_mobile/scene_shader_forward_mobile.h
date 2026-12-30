@@ -305,6 +305,12 @@ public:
 			return (uses_depth_prepass_alpha || uses_alpha_antialiasing) && !(no_depth_draw || no_depth_test);
 		}
 
+		// Alpha scissor or hash that also asks for depth_prepass_alpha: stays opaque, but its holes are cut in a depth pass of their own.
+		// The color pass then only runs for what is left visible and needs no discard. See DEPTH_PREPASSED in the shader.
+		_FORCE_INLINE_ bool uses_opaque_depth_prepass() const {
+			return uses_depth_prepass_alpha && uses_alpha && uses_alpha_clip && !uses_alpha_pass();
+		}
+
 		_FORCE_INLINE_ bool uses_shared_shadow_material() const {
 			bool backface_culling = cull_mode == RSE::CULL_MODE_BACK;
 			return !uses_particle_trails && !writes_modelview_or_projection && !uses_vertex && !uses_discard && !uses_depth_prepass_alpha && !uses_alpha_clip && !uses_alpha_antialiasing && !uses_point_size && !uses_world_coordinates && !wireframe && !stencil_enabled && backface_culling;

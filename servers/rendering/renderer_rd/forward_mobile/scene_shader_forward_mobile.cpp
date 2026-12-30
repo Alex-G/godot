@@ -239,6 +239,17 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	print_line("\n**fragment_globals:\n" + gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT]);
 #endif
 
+	// If any form of Alpha Antialiasing is enabled, set the blend mode to alpha to coverage.
+	if (alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF) {
+		blend_mode = BLEND_MODE_ALPHA_TO_COVERAGE;
+	}
+
+	uses_blend_alpha = blend_mode_uses_blend_alpha(BlendMode(blend_mode));
+
+	if (uses_opaque_depth_prepass()) {
+		gen_code.defines.push_back("#define DEPTH_PREPASSED\n");
+	}
+
 	SceneShaderForwardMobile::singleton->shader.version_set_code(version, gen_code.code, gen_code.uniforms, gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX], gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen_code.defines);
 
 	ubo_size = gen_code.uniform_total_size;
@@ -246,13 +257,6 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 	texture_uniforms = gen_code.texture_uniforms;
 
 	pipeline_hash_map.clear_pipelines();
-
-	// If any form of Alpha Antialiasing is enabled, set the blend mode to alpha to coverage.
-	if (alpha_antialiasing_mode != ALPHA_ANTIALIASING_OFF) {
-		blend_mode = BLEND_MODE_ALPHA_TO_COVERAGE;
-	}
-
-	uses_blend_alpha = blend_mode_uses_blend_alpha(BlendMode(blend_mode));
 }
 
 bool SceneShaderForwardMobile::ShaderData::is_animated() const {
@@ -403,6 +407,12 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 				// Alpha does not write to depth.
 				depth_stencil_state.enable_depth_write = false;
 			}
+			if (uses_opaque_depth_prepass() && p_pipeline_key.version != SHADER_VERSION_MOTION_VECTORS_MULTIVIEW) {
+				// All of its depth is there already.
+				blend_state = blend_state_opaque;
+				depth_stencil_state.enable_depth_write = false;
+				depth_stencil_state.depth_compare_operator = RD::COMPARE_OP_EQUAL;
+			}
 		} else if (p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_MULTIVIEW || p_pipeline_key.version == SHADER_VERSION_SHADOW_PASS_DP) {
 			// Contains nothing.
 		} else if (p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_WITH_MATERIAL) {
@@ -410,7 +420,12 @@ void SceneShaderForwardMobile::ShaderData::_create_pipeline(PipelineKey p_pipeli
 			blend_state = RD::PipelineColorBlendState::create_disabled(5);
 		} else if (p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS || p_pipeline_key.version == SHADER_VERSION_DEPTH_PASS_MULTIVIEW) {
 			// Doesn't write to color, but does use the color attachment
-			blend_state = blend_state_opaque;
+			RD::PipelineColorBlendState::Attachment no_color;
+			no_color.write_r = false;
+			no_color.write_g = false;
+			no_color.write_b = false;
+			no_color.write_a = false;
+			blend_state.attachments.push_back(no_color);
 		} else {
 			// Do not use this version (error case).
 		}

@@ -838,6 +838,11 @@ void main() {
 #define OUTPUT_IS_MULTIVIEW false
 #endif
 
+// The depth prepass did the alpha test, and only what it left passes the depth test.
+#if defined(DEPTH_PREPASSED) && !defined(MODE_RENDER_DEPTH) && !defined(MODE_RENDER_MOTION_VECTORS)
+#define HOLES_ARE_CUT
+#endif
+
 /* Include half precision types. */
 #include "../half_inc.glsl"
 
@@ -857,7 +862,7 @@ void main() {
 //
 // To Early-Z, or Not To Early-Z
 //  - https://therealmjp.github.io/posts/to-earlyz-or-not-to-earlyz/#uavsstorage-texturesstorage-buffers
-#if defined(ALPHA_SCISSOR_USED) || defined(ALPHA_HASH_USED) || defined(ENABLE_CLIP_ALPHA) || defined(UBERSHADER) || defined(DISCARD_USED)
+#if ((defined(ALPHA_SCISSOR_USED) || defined(ALPHA_HASH_USED)) && !defined(HOLES_ARE_CUT)) || defined(ENABLE_CLIP_ALPHA) || defined(UBERSHADER) || defined(DISCARD_USED)
 #define TEXTURE_STREAMING_MAY_DISCARD
 #endif
 
@@ -1336,7 +1341,7 @@ void main() {
 	} else {
 		alpha = half(1.0);
 	}
-#else
+#elif !defined(HOLES_ARE_CUT)
 	if (alpha < alpha_scissor_threshold) {
 		discard;
 	}
@@ -1387,7 +1392,7 @@ void main() {
 	} else {
 		alpha = half(1.0);
 	}
-#else
+#elif !defined(HOLES_ARE_CUT)
 	if (alpha < compute_alpha_hash_threshold(object_pos, alpha_hash_scale)) {
 		discard;
 	}
