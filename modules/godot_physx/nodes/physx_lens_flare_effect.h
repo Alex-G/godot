@@ -84,6 +84,7 @@ private:
 		PASS_DOWN,
 		PASS_UP,
 		PASS_GHOSTS,
+		PASS_LIGHT,
 		PASS_COMPOSITE,
 		PASS_COUNT,
 	};
@@ -99,10 +100,9 @@ private:
 	// out of focus: a ghost is then a soft round blob, not a copy of whatever shape the light has.
 	static constexpr int BLUR_LEVELS = 2;
 	RID down[BLUR_LEVELS]; // an eighth, a sixteenth
-	RID up[BLUR_LEVELS - 1]; // an eighth
+	RID up[BLUR_LEVELS - 1]; // an eighth: the softened bright light the ghosts copy
 	Size2i down_size[BLUR_LEVELS];
-	RID soft; // quarter size again: the softened bright light the ghosts copy
-	RID flare; // quarter size: ghosts and halo
+	RID flare; // an eighth: ghosts and halo
 	Size2i quarter;
 	Size2i targets_for;
 
@@ -112,7 +112,7 @@ private:
 	void _dispatch(RenderingDevice *p_rd, int p_pass, const Vector<RD::Uniform> &p_uniforms, const Size2i &p_size, const void *p_push, uint32_t p_push_size);
 	void _composite(RenderingDevice *p_rd, const RID &p_color, const void *p_push, uint32_t p_push_size);
 	void _render(int p_callback_type, const RenderData *p_render_data);
-	void _render_view(RenderingDevice *p_rd, const Size2i &p_frame, const RID &p_color, const void *p_push, uint32_t p_push_size);
+	void _render_view(RenderingDevice *p_rd, const Size2i &p_frame, const RID &p_color, const RID &p_light, const void *p_push, uint32_t p_push_size);
 
 protected:
 	static void _bind_methods() {}

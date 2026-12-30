@@ -60,6 +60,10 @@ layout(set = 0, binding = 3) uniform sampler2D source_color_correction;
 layout(set = 0, binding = 3) uniform sampler3D source_color_correction;
 #endif
 
+#ifndef SUBPASS
+layout(set = 0, binding = 4) uniform SAMPLER_FORMAT source_lens_light;
+#endif
+
 layout(constant_id = 0) const bool use_bcs = false;
 layout(constant_id = 1) const bool use_glow = false;
 layout(constant_id = 2) const bool use_glow_map = false;
@@ -78,6 +82,7 @@ layout(constant_id = 14) const bool glow_mode_screen = false;
 layout(constant_id = 15) const bool glow_mode_softlight = false;
 layout(constant_id = 16) const bool glow_mode_replace = false;
 layout(constant_id = 17) const bool glow_mode_mix = false;
+layout(constant_id = 18) const bool use_lens_light = false;
 
 layout(push_constant, std430) uniform Params {
 	vec3 bcs;
@@ -738,6 +743,16 @@ void main() {
 	vec4 color = textureLod(source_color, uv_interp, 0.0f);
 #endif
 	color.rgb *= params.luminance_multiplier;
+
+#ifndef SUBPASS
+	if (use_lens_light) {
+#ifdef USE_MULTIVIEW
+		color.rgb += textureLod(source_lens_light, vec3(uv_interp, ViewIndex), 0.0f).rgb;
+#else
+		color.rgb += textureLod(source_lens_light, uv_interp, 0.0f).rgb;
+#endif
+	}
+#endif
 
 	// Exposure
 

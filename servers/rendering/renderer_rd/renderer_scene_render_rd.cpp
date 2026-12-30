@@ -810,6 +810,9 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		if (can_use_storage) {
 			tone_mapper->tonemapper(color_texture, dest_fb, tonemap);
 		} else {
+			tonemap.use_lens_light = rb->lens_light.is_valid();
+			tonemap.lens_light = tonemap.use_lens_light ? rb->lens_light : texture_storage->texture_rd_get_default(rb->get_view_count() > 1 ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
+			rb->lens_light = RID();
 			tone_mapper->tonemapper_mobile(color_texture, dest_fb, tonemap);
 		}
 

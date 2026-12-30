@@ -64,7 +64,7 @@ layout(push_constant, std430) uniform Params {
 } p;
 )";
 
-const char *SHADERS[5] = {
+const char *SHADERS[6] = {
 	// PASS_PREPARE: the frame's bright light, a quarter of its size, eased in over the threshold range.
 	R"(
 #[compute]
@@ -110,7 +110,7 @@ void main() {
 	imageStore(dst, px, vec4(sum / 8.0, 1.0));
 }
 )",
-	// PASS_UP: back to a quarter of the frame, a tent of eight taps: the softened bright light.
+	// PASS_UP: back to an eighth of the frame, a tent of eight taps: the softened bright light.
 	R"(
 #[compute]
 #version 450
@@ -133,7 +133,7 @@ void main() {
 	imageStore(dst, px, vec4(sum / 12.0, 1.0));
 }
 )",
-	// PASS_GHOSTS: the ghosts and the halo, a quarter of the frame's size.
+	// PASS_GHOSTS: the ghosts and the halo, an eighth of the frame's size (copies of light blurred down to a sixteenth).
 	R"(
 #[compute]
 #version 450
@@ -194,6 +194,25 @@ void main() {
 	imageStore(dst, px, vec4(ghosts * p.ghost.x + halo, 1.0));
 }
 )",
+	// PASS_LIGHT: into the light the Mobile renderer's tonemap pass adds to the frame (see RenderSceneBuffersRD::lens_light),
+	// in place of a pass over the full frame.
+	R"(
+#[compute]
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+@PARAMS@
+layout(set = 0, binding = 0) uniform sampler2D flare;
+layout(set = 0, binding = 1, rgba16f) uniform restrict writeonly image2D dst;
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(px, p.size.xy))) {
+		return;
+	}
+	vec2 uv = (vec2(px) + 0.5) / vec2(p.size.xy);
+	float border = 1.0 - smoothstep(0.8, 1.0, length((uv - 0.5) * 2.0) * 0.75);
+	imageStore(dst, px, vec4(texture(flare, uv).rgb * p.color.rgb * border, 1.0));
+}
+)",
 	// PASS_COMPOSITE: frame += flare * tint, drawn (blended) so the Mobile renderer's color buffer, which can't be a
 	// storage image, takes it too; faded toward the frame's border.
 	R"(
@@ -216,7 +235,7 @@ void main() {
 )",
 };
 
-const char *PASS_NAMES[5] = { "prepare", "down", "up", "ghosts", "composite" };
+const char *PASS_NAMES[6] = { "prepare", "down", "up", "ghosts", "light", "composite" };
 
 struct Push {
 	int32_t size[4];
@@ -376,7 +395,7 @@ bool PhysXLensFlareEffect::_ensure(RenderingDevice *p_rd) {
 }
 
 void PhysXLensFlareEffect::_free_targets(RenderingDevice *p_rd) {
-	for (RID *r : { &bright, &soft, &flare, &down[0], &down[1], &up[0] }) {
+	for (RID *r : { &bright, &flare, &down[0], &down[1], &up[0] }) {
 		if (r->is_valid()) {
 			p_rd->free_rid(*r);
 			*r = RID();
@@ -398,8 +417,6 @@ void PhysXLensFlareEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i &
 	tf.width = quarter.x;
 	tf.height = quarter.y;
 	bright = p_rd->texture_create(tf, RD::TextureView());
-	soft = p_rd->texture_create(tf, RD::TextureView());
-	flare = p_rd->texture_create(tf, RD::TextureView());
 	Size2i size = quarter;
 	for (int i = 0; i < BLUR_LEVELS; i++) {
 		size = halved(size);
@@ -409,6 +426,9 @@ void PhysXLensFlareEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i &
 		down[i] = p_rd->texture_create(tf, RD::TextureView());
 		if (i < BLUR_LEVELS - 1) {
 			up[i] = p_rd->texture_create(tf, RD::TextureView());
+		}
+		if (i == 0) {
+			flare = p_rd->texture_create(tf, RD::TextureView());
 		}
 	}
 }
@@ -526,6 +546,7 @@ void PhysXLensFlareEffect::_render(int p_callback_type, const RenderData *p_rend
 	// direction for both, so their ghosts agree (through their own centers
 	// they'd land on opposite sides, at a depth that doesn't fuse).
 	const uint32_t view_count = MAX(buffers->get_view_count(), 1u);
+	const bool in_tonemap = !buffers->get_can_be_storage(); // the Mobile renderer
 	RenderSceneDataRD *scene = Object::cast_to<RenderSceneDataRD>(p_render_data->get_render_scene_data());
 	for (uint32_t v = 0; v < view_count; v++) {
 		const RID color = view_count > 1 ? buffers->get_internal_texture(v) : buffers->get_internal_texture();
@@ -541,11 +562,19 @@ void PhysXLensFlareEffect::_render(int p_callback_type, const RenderData *p_rend
 				push.center[1] = (float)(clip.y / clip.w * 0.5 + 0.5);
 			}
 		}
-		_render_view(rd, frame, color, &push, sizeof(push));
+		RID light;
+		if (in_tonemap) {
+			buffers->create_texture(SNAME("lens"), SNAME("light"), RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1, quarter);
+			light = buffers->get_texture_slice(SNAME("lens"), SNAME("light"), v, 0);
+		}
+		_render_view(rd, frame, color, light, &push, sizeof(push));
+	}
+	if (in_tonemap) {
+		buffers->lens_light = buffers->get_texture(SNAME("lens"), SNAME("light"));
 	}
 }
 
-void PhysXLensFlareEffect::_render_view(RenderingDevice *p_rd, const Size2i &p_frame, const RID &p_color, const void *p_push, uint32_t p_push_size) {
+void PhysXLensFlareEffect::_render_view(RenderingDevice *p_rd, const Size2i &p_frame, const RID &p_color, const RID &p_light, const void *p_push, uint32_t p_push_size) {
 	RenderingDevice *rd = p_rd;
 	const Size2i frame = p_frame;
 	const RID color = p_color;
@@ -559,7 +588,7 @@ void PhysXLensFlareEffect::_render_view(RenderingDevice *p_rd, const Size2i &p_f
 	};
 	sized(quarter, frame);
 	_dispatch(rd, PASS_PREPARE, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, color })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, bright) }, quarter, &push, sizeof(push));
-	// Down to a sixteenth of the frame, then back up to a quarter.
+	// Down to a sixteenth of the frame, then back up to an eighth.
 	auto sampled = [&](const RID &p_texture) {
 		return RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, p_texture }));
 	};
@@ -571,16 +600,21 @@ void PhysXLensFlareEffect::_render_view(RenderingDevice *p_rd, const Size2i &p_f
 		from = down[i];
 		from_size = down_size[i];
 	}
-	for (int i = BLUR_LEVELS - 2; i >= -1; i--) {
-		const RID to = i >= 0 ? up[i] : soft;
-		const Size2i to_size = i >= 0 ? down_size[i] : quarter;
+	for (int i = BLUR_LEVELS - 2; i >= 0; i--) {
+		const RID to = up[i];
+		const Size2i to_size = down_size[i];
 		sized(to_size, from_size);
 		_dispatch(rd, PASS_UP, { sampled(from), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, to) }, to_size, &push, sizeof(push));
 		from = to;
 		from_size = to_size;
 	}
-	sized(quarter, quarter);
-	_dispatch(rd, PASS_GHOSTS, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ border_sampler, soft })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, flare), RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 2, ghost_buffer) }, quarter, &push, sizeof(push));
-	sized(frame, quarter);
+	sized(down_size[0], down_size[0]);
+	_dispatch(rd, PASS_GHOSTS, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ border_sampler, up[0] })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, flare), RD::Uniform(RD::UNIFORM_TYPE_UNIFORM_BUFFER, 2, ghost_buffer) }, down_size[0], &push, sizeof(push));
+	if (p_light.is_valid()) {
+		sized(quarter, down_size[0]);
+		_dispatch(rd, PASS_LIGHT, { sampled(flare), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, p_light) }, quarter, &push, sizeof(push));
+		return;
+	}
+	sized(frame, down_size[0]);
 	_composite(rd, color, &push, sizeof(push));
 }

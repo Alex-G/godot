@@ -57,11 +57,11 @@ const char *PARAMS = R"(
 layout(push_constant, std430) uniform Params {
 	ivec4 size; // xy: the pass's output, zw: its (larger or smaller) input
 	vec4 misc; // x: threshold, y: the frame's luminance multiplier (the Mobile renderer stores color halved)
-	vec4 color; // rgb: tint * intensity (the composite)
+	vec4 color; // rgb: tint * intensity (the composite), a: 1 to add to the light already there
 } p;
 )";
 
-const char *SHADERS[4] = {
+const char *SHADERS[5] = {
 	// PASS_PREPARE: the frame's bright light, at a quarter of its size (four bilinear taps cover the 4x4 pixels).
 	R"(
 #[compute]
@@ -134,6 +134,31 @@ void main() {
 	imageStore(dst, px, vec4(sum / 12.0 + texture(same, uv).rgb, 1.0));
 }
 )",
+	// PASS_LIGHT: into the light the Mobile renderer's tonemap pass adds to the frame (see RenderSceneBuffersRD::lens_light),
+	// in place of a pass over the full frame.
+	R"(
+#[compute]
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+@PARAMS@
+layout(set = 0, binding = 0) uniform sampler2D bloom;
+layout(set = 0, binding = 1) uniform sampler2D dirt;
+layout(set = 0, binding = 2, rgba16f) uniform restrict image2D dst;
+void main() {
+	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(px, p.size.xy))) {
+		return;
+	}
+	vec2 uv = (vec2(px) + 0.5) / vec2(p.size.xy);
+	vec3 light = texture(bloom, uv).rgb * (1.0 / float(@LEVELS@));
+	// The dirt in the mipmap that fits this size.
+	light *= textureLod(dirt, uv, log2(max(float(textureSize(dirt, 0).y) / float(p.size.y), 1.0))).rgb * p.color.rgb;
+	if (p.color.a > 0.5) {
+		light += imageLoad(dst, px).rgb;
+	}
+	imageStore(dst, px, vec4(light, 1.0));
+}
+)",
 	// PASS_COMPOSITE: frame += bloom * dirt * tint, drawn (blended) so the Mobile renderer's color buffer, which
 	// can't be a storage image, takes it too.
 	R"(
@@ -158,7 +183,7 @@ void main() {
 )",
 };
 
-const char *PASS_NAMES[4] = { "prepare", "down", "up", "composite" };
+const char *PASS_NAMES[5] = { "prepare", "down", "up", "light", "composite" };
 
 struct Push {
 	int32_t size[4];
@@ -419,15 +444,25 @@ void PhysXLensDirtEffect::_render(int p_callback_type, const RenderData *p_rende
 	// An XR camera renders its eyes as the layers of one frame: each eye's lens
 	// gets its own pass, on its own slice.
 	const uint32_t view_count = MAX(buffers->get_view_count(), 1u);
+	const bool in_tonemap = !buffers->get_can_be_storage(); // the Mobile renderer
 	for (uint32_t v = 0; v < view_count; v++) {
 		const RID color = view_count > 1 ? buffers->get_internal_texture(v) : buffers->get_internal_texture();
-		if (color.is_valid()) {
-			_render_view(rd, s, buffers->get_luminance_multiplier(), frame, color, dirt);
+		if (!color.is_valid()) {
+			continue;
 		}
+		RID light;
+		if (in_tonemap) {
+			buffers->create_texture(SNAME("lens"), SNAME("light"), RD::DATA_FORMAT_R16G16B16A16_SFLOAT, RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT, RD::TEXTURE_SAMPLES_1, level_size[0]);
+			light = buffers->get_texture_slice(SNAME("lens"), SNAME("light"), v, 0);
+		}
+		_render_view(rd, s, buffers->get_luminance_multiplier(), frame, color, dirt, light, buffers->lens_light.is_valid());
+	}
+	if (in_tonemap) {
+		buffers->lens_light = buffers->get_texture(SNAME("lens"), SNAME("light"));
 	}
 }
 
-void PhysXLensDirtEffect::_render_view(RenderingDevice *p_rd, const Snapshot &p_dirt, float p_luminance, const Size2i &p_frame, const RID &p_color, const RID &p_dirt_texture) {
+void PhysXLensDirtEffect::_render_view(RenderingDevice *p_rd, const Snapshot &p_dirt, float p_luminance, const Size2i &p_frame, const RID &p_color, const RID &p_dirt_texture, const RID &p_light, bool p_add) {
 	RenderingDevice *rd = p_rd;
 	const Snapshot &s = p_dirt;
 	const Size2i frame = p_frame;
@@ -463,6 +498,13 @@ void PhysXLensDirtEffect::_render_view(RenderingDevice *p_rd, const Snapshot &p_
 		push.size[2] = level_size[i + 1].x;
 		push.size[3] = level_size[i + 1].y;
 		_dispatch(rd, PASS_UP, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, lower })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ linear_sampler, down[i] })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, up[i]) }, level_size[i], &push, sizeof(push));
+	}
+	if (p_light.is_valid()) {
+		push.color[3] = p_add ? 1.0f : 0.0f;
+		push.size[0] = level_size[0].x;
+		push.size[1] = level_size[0].y;
+		_dispatch(rd, PASS_LIGHT, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, up[0] })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ linear_sampler, dirt })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, p_light) }, level_size[0], &push, sizeof(push));
+		return;
 	}
 	push.size[0] = frame.x;
 	push.size[1] = frame.y;

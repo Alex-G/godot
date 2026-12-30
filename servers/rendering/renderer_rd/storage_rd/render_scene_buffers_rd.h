@@ -197,6 +197,10 @@ public:
 	RD::DataFormat get_preferred_data_format() const { return preferred_data_format; }
 	RD::DataFormat get_base_data_format() const { return force_hdr ? RD::DATA_FORMAT_R16G16B16A16_SFLOAT : preferred_data_format; }
 	float get_luminance_multiplier() const;
+
+	// Light a lens adds over the whole frame (flares, dirt), in any size, a layer per view, not divided by the
+	// luminance multiplier: a compositor effect sets it, this frame's tonemap pass adds it and clears it.
+	RID lens_light;
 	void set_vrs(RendererRD::VRS *p_vrs) { vrs = p_vrs; }
 	RSE::ViewportVRSMode get_vrs_mode() { return vrs_mode; }
 

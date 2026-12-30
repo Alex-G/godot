@@ -101,10 +101,12 @@ void PhysXAerialPerspectiveEffect::set_params(const Params &p_params) {
 }
 
 PhysXAerialPerspectiveEffect::PhysXAerialPerspectiveEffect() {
-	// Before the transparent pass: only opaque geometry has its distance in the depth buffer.
-	set_effect_callback_type(EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT);
+	// Before the transparent pass: only opaque geometry has its distance in the depth buffer. After it in the Mobile
+	// renderer, which then draws both in one pass (what's see-through takes the air in front of what's behind it).
+	const bool late = RenderingServer::get_singleton()->get_current_rendering_method() == "mobile";
+	set_effect_callback_type(late ? EFFECT_CALLBACK_TYPE_POST_TRANSPARENT : EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT);
 	set_access_resolved_depth(true);
-	RenderingServer::get_singleton()->compositor_effect_set_callback(get_rid(), RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, callable_mp(this, &PhysXAerialPerspectiveEffect::_render));
+	RenderingServer::get_singleton()->compositor_effect_set_callback(get_rid(), late ? RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT : RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, callable_mp(this, &PhysXAerialPerspectiveEffect::_render));
 }
 
 PhysXAerialPerspectiveEffect::~PhysXAerialPerspectiveEffect() {
@@ -214,7 +216,7 @@ void PhysXAerialPerspectiveEffect::_render(int p_callback_type, const RenderData
 	const bool stereo = view_count > 1;
 	// With MSAA the transparent pass draws into the multisampled buffer and its resolve replaces the internal one:
 	// draw into the multisampled buffer.
-	const bool msaa = buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED && buffers->has_texture(RB_SCOPE_BUFFERS, RB_TEX_COLOR_MSAA);
+	const bool msaa = p_callback_type == RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT && buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED && buffers->has_texture(RB_SCOPE_BUFFERS, RB_TEX_COLOR_MSAA);
 	for (uint32_t v = 0; v < MIN(view_count, 2u); v++) {
 		RID color = stereo ? buffers->get_internal_texture(v) : buffers->get_internal_texture();
 		if (msaa) {
