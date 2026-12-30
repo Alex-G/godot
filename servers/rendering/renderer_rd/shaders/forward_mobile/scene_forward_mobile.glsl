@@ -1341,6 +1341,24 @@ void main() {
 	} else {
 		alpha = half(1.0);
 	}
+#elif defined(CUT_EACH_SAMPLE) && defined(MODE_RENDER_DEPTH) && defined(USE_COLOR_ATTACHMENT)
+	{
+		// The depth prepass: a hole can end between the samples of a pixel, as the edge of a triangle does.
+		vec2 slope = vec2(dFdx(float(alpha)), dFdy(float(alpha)));
+		float over = float(alpha) - float(alpha_scissor_threshold);
+		int covered = over < 0.0 ? 0 : ~0;
+		if (scene_data.cut_samples == 4u) {
+			vec4 each = vec4(over) + slope.x * vec4(-0.125, 0.375, -0.375, 0.125) + slope.y * vec4(-0.375, -0.125, 0.125, 0.375);
+			covered = int(dot(vec4(greaterThanEqual(each, vec4(0.0))), vec4(1.0, 2.0, 4.0, 8.0))) * 0x11111111; // For all pixels of a coarse fragment.
+		} else if (scene_data.cut_samples == 2u) {
+			vec2 each = vec2(over) + dot(slope, vec2(0.25)) * vec2(1.0, -1.0);
+			covered = int(dot(vec2(greaterThanEqual(each, vec2(0.0))), vec2(1.0, 2.0))) * 0x55555555;
+		}
+		if (covered == 0) {
+			discard;
+		}
+		gl_SampleMask[0] = covered;
+	}
 #elif !defined(HOLES_ARE_CUT)
 	if (alpha < alpha_scissor_threshold) {
 		discard;

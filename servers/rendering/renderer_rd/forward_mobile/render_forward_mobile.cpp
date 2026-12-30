@@ -903,6 +903,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 	p_render_data->scene_data->directional_light_count = 0;
 	p_render_data->scene_data->opaque_prepass_threshold = 0.99f;
+	p_render_data->scene_data->cut_samples = rb->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED ? 1 << int(rb->get_msaa_3d()) : 0;
 
 	// We can only use our full subpass approach if we're:
 	// - not reading from SCREEN_TEXTURE/DEPTH_TEXTURE

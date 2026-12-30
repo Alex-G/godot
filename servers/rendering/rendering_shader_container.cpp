@@ -631,7 +631,7 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 						if (!refvar) {
 							continue;
 						}
-						if (refvar->built_in != SpvBuiltInFragDepth) {
+						if (refvar->built_in != SpvBuiltInFragDepth && refvar->built_in != SpvBuiltInSampleMask) {
 							reflection.fragment_output_mask |= 1 << refvar->location;
 						}
 					}

@@ -72,6 +72,7 @@ public:
 	uint32_t directional_light_count = 0;
 	float dual_paraboloid_side = 0.0;
 	float opaque_prepass_threshold = 0.0;
+	uint32_t cut_samples = 0;
 	bool material_uv2_mode = false;
 	float emissive_exposure_normalization = 0.0;
 	bool shadow_pass = false;
@@ -162,7 +163,7 @@ private:
 		float ambient_light_color_energy[4];
 
 		float reflection_color[3];
-		uint32_t pad;
+		uint32_t cut_samples;
 
 		float ambient_color_sky_mix;
 		float fog_density;

@@ -62,7 +62,7 @@ struct SceneData {
 	vec4 ambient_light_color_energy;
 
 	vec3 reflection_color;
-	uint pad;
+	uint cut_samples; // How many samples of a pixel the depth prepass of alpha scissor cuts one by one, 0 for all at once.
 
 	float ambient_color_sky_mix;
 	float fog_density;

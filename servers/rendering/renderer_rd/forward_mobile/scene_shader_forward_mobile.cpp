@@ -248,6 +248,9 @@ void SceneShaderForwardMobile::ShaderData::set_code(const String &p_code) {
 
 	if (uses_opaque_depth_prepass()) {
 		gen_code.defines.push_back("#define DEPTH_PREPASSED\n");
+		if (GLOBAL_GET("rendering/anti_aliasing/quality/msaa_alpha_scissor")) {
+			gen_code.defines.push_back("#define CUT_EACH_SAMPLE\n"); // Writing a sample mask costs something even if it always covers all.
+		}
 	}
 
 	SceneShaderForwardMobile::singleton->shader.version_set_code(version, gen_code.code, gen_code.uniforms, gen_code.stage_globals[ShaderCompiler::STAGE_VERTEX], gen_code.stage_globals[ShaderCompiler::STAGE_FRAGMENT], gen_code.defines);
