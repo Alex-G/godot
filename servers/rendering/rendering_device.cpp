@@ -10147,6 +10147,7 @@ void RenderingDevice::make_current() {
 }
 
 RenderingDevice::~RenderingDevice() {
+	make_current(); // The thread that drew has ended by now, and finalize() also saves the pipeline cache.
 	finalize();
 
 	if (singleton == this) {
