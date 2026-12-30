@@ -2743,6 +2743,11 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 		jitter = camera_jitter_array[RSG::rasterizer->get_frame_number() % p_jitter_phase_count] / p_viewport_size;
 		taa_frame_count = float(RSG::rasterizer->get_frame_number() % p_jitter_phase_count);
 	}
+	if (p_jitter_phase_count == 2) {
+		// 2x MSAA in turns: an eighth of a pixel to either side, across the line its two samples lie on. Two frames
+		// together then have the four samples of 4x MSAA.
+		jitter = Vector2(0.25, -0.25) / p_viewport_size * (RSG::rasterizer->get_frame_number() % 2 ? 1.0 : -1.0);
+	}
 
 	RendererSceneRender::CameraData camera_data;
 
@@ -2809,6 +2814,9 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 		camera_data.set_camera(transform * camera->offsets[0], camera->projections[0], is_orthogonal, vaspect, jitter, taa_frame_count, camera->visible_layers);
 	} else if (camera->projections.size() == 2) {
 		camera_data.set_multiview_camera(transform, camera->offsets, camera->projections, is_orthogonal, vaspect, camera->visible_layers);
+		if (p_jitter_phase_count == 2) {
+			camera_data.taa_jitter = jitter;
+		}
 	} else {
 		ERR_FAIL_MSG("Unsupported camera setup.");
 	}
