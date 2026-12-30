@@ -72,13 +72,15 @@ void main() {
 	float z = texelFetch(depth_tex, q, 0).r;
 	// Reverse Z: 0 is the far plane (the sky, which has its own air).
 	if (z <= 0.0) {
-		frag = vec4(0.0, 0.0, 0.0, 1.0);
-		return;
+		discard;
 	}
 	vec2 ndc = (vec2(q) + 0.5) / vec2(textureSize(depth_tex, 0)) * 2.0 - 1.0;
 	vec4 w = p.inv_view_proj * vec4(ndc, z, 1.0);
 	vec3 rel = (w.xyz / w.w - p.camera.xyz) * 0.001;
 	float dist = length(rel);
+	if (dist <= p.ap.y) {
+		discard; // No air yet: nothing to blend, which is most of the frame among trees and houses.
+	}
 	vec4 a = aerial_at(rel / max(dist, 1e-9), length(p.view.xyz), dist, p.ap);
 	// frame * transmittance + the air's light.
 	frag = vec4((a.rgb + p.night.rgb * (1.0 - a.a)) * p.camera.w, a.a);
