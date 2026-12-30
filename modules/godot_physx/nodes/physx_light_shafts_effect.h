@@ -84,15 +84,16 @@ private:
 		PASS_COMPOSITE,
 		PASS_COUNT,
 	};
-	RID shaders[PASS_COUNT];
-	RID pipelines[PASS_COUNT]; // the compute passes'
-	HashMap<int64_t, RID> composite_pipelines; // per framebuffer format
+	// Of each two: reading the depth, and the first of its samples.
+	RID shaders[2][PASS_COUNT];
+	RID pipelines[2][PASS_COUNT]; // but the composite's
+	HashMap<int64_t, RID> composite_pipelines[2]; // per framebuffer format
 	RID linear_sampler;
 	bool failed = false;
-	// Half resolution, ping-ponged by the blur passes: rgb the bloom, a how
-	// unblocked the light is.
-	RID half_a;
-	RID half_b;
+	// rgb the bloom, a how unblocked the light is: at half the frame's size, then
+	// at a quarter of it, ping-ponged by the blur passes.
+	RID light;
+	RID blurred[2];
 	RID gas_cover; // half size: how much of each pixel is gas (written by the prepare pass)
 	Size2i half_size;
 	// The frame as it was before PhysXFlow3D drew its gas (see gas_backdrop()),
@@ -105,8 +106,8 @@ private:
 	bool _ensure(RenderingDevice *p_rd);
 	void _ensure_targets(RenderingDevice *p_rd, const Size2i &p_size);
 	void _free_targets(RenderingDevice *p_rd);
-	void _dispatch(RenderingDevice *p_rd, int p_pass, const Vector<RD::Uniform> &p_uniforms, const Size2i &p_size, const void *p_push, uint32_t p_push_size);
-	void _composite(RenderingDevice *p_rd, const RID &p_color, const RID &p_shafts, const RID &p_depth, const void *p_push, uint32_t p_push_size);
+	void _draw(RenderingDevice *p_rd, int p_pass, bool p_samples, const Vector<RD::Uniform> &p_uniforms, const Vector<RID> &p_targets, const void *p_push, uint32_t p_push_size);
+	void _composite(RenderingDevice *p_rd, bool p_samples, const RID &p_color, const RID &p_shafts, const RID &p_depth, const void *p_push, uint32_t p_push_size);
 	void _render_view(RenderingDevice *p_rd, const Snapshot &p_shafts, const Size2i &p_frame, const RID &p_color, RenderSceneBuffersRD *p_buffers, uint32_t p_view, const RID &p_backdrop, const Transform3D &p_camera, const Projection &p_projection, const Vector3 &p_eye_offset, float p_luminance);
 	void _render(int p_callback_type, const RenderData *p_render_data);
 

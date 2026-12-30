@@ -64,7 +64,7 @@ layout(push_constant, std430) uniform Params {
 	vec4 sun; // xy: the sun on screen (uv, may be off it), z: fade, w: width / height
 	vec4 bloom; // rgb: tint * scale (black: no bloom), a: threshold
 	vec4 misc; // x: occlusion strength, y: the blur: this pass's reach (uv); prepare / composite: the frame's luminance multiplier, z: max brightness, w: occlusion depth range (m)
-	ivec4 size; // xy: the half-resolution buffers, zw: the frame
+	ivec4 size; // xy: what the pass draws to, zw: the frame
 } p;
 
 // How near the sun a point on screen is, 1 at it to 0 three quarters of a
@@ -76,31 +76,45 @@ float near_sun(vec2 uv) {
 }
 )";
 
+// Every pass is one triangle over its target, spliced in at @VERTEX@.
+const char *VERTEX = R"(
+#[vertex]
+#version 450
+void main() {
+	vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+	gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+#[fragment]
+#version 450
+)";
+
 const char *SHADERS[3] = {
 	// PASS_PREPARE: how far the light gets through each (half-res) pixel, and the
 	// bright sky there to bloom.
 	R"(
-#[compute]
-#version 450
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+@VERTEX@
 @PARAMS@
 layout(set = 0, binding = 0) uniform sampler2D color_tex;
-layout(set = 0, binding = 1) uniform sampler2D depth_tex;
-layout(set = 0, binding = 2, rgba16f) uniform restrict writeonly image2D dst;
+layout(set = 0, binding = 1) uniform @DEPTH@ depth_tex;
+layout(location = 0) out vec4 dst;
 // The frame before PhysXFlow3D drew its gas (the frame itself without gas).
-layout(set = 0, binding = 3) uniform sampler2D backdrop_tex;
+layout(set = 0, binding = 2) uniform sampler2D backdrop_tex;
 // How much of each pixel is gas in front of what's behind it, for the
 // composite: gas is open air whatever lies behind it.
-layout(set = 0, binding = 4, r16f) uniform restrict writeonly image2D gas_dst;
+layout(location = 1) out float gas_dst;
 float luma(vec3 c) {
 	return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 void main() {
-	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-	if (any(greaterThanEqual(px, p.size.xy))) {
+	ivec2 px = ivec2(gl_FragCoord.xy);
+	vec2 uv = gl_FragCoord.xy / vec2(p.size.xy);
+	// Nothing streams from here, and how open it is matters only near the sun.
+	float near = near_sun(uv);
+	if (near <= 0.0) {
+		dst = vec4(0.0, 0.0, 0.0, 1.0);
+		gas_dst = 0.0;
 		return;
 	}
-	vec2 uv = (vec2(px) + 0.5) / vec2(p.size.xy);
 	// The least open of the frame's pixels under this one: a thin occluder
 	// (a branch, a railing) still blocks at half resolution.
 	ivec2 f = ivec2(px * 2);
@@ -130,7 +144,7 @@ void main() {
 	vec3 with_gas = texture(color_tex, uv).rgb * p.misc.y;
 	vec3 diff = abs(with_gas - c);
 	float change = max(diff.r, max(diff.g, diff.b)) / max(lum, 0.05);
-	imageStore(gas_dst, px, vec4(smoothstep(0.03, 0.25, change)));
+	gas_dst = smoothstep(0.03, 0.25, change);
 	vec3 bright = c * (clamp(lum - p.bloom.a, 0.0, p.misc.z) / lum);
 	// Only the light near the sun streams. With the sun off screen, not from
 	// the screen's very edges either: the blur toward it reads past the frame,
@@ -142,23 +156,17 @@ void main() {
 	vec2 e = smoothstep(vec2(0.0), vec2(0.03), uv) * smoothstep(vec2(0.0), vec2(0.03), 1.0 - uv);
 	vec2 off = max(max(-p.sun.xy, p.sun.xy - 1.0), vec2(0.0));
 	float edge = mix(1.0, e.x * e.y, clamp(max(off.x, off.y) * 20.0, 0.0, 1.0));
-	imageStore(dst, px, vec4(bright * open * near_sun(uv) * edge, open));
+	dst = vec4(bright * open * near * edge, open);
 }
 )",
 	// PASS_BLUR: a radial blur toward the sun, reaching p.misc.y.
 	R"(
-#[compute]
-#version 450
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+@VERTEX@
 @PARAMS@
 layout(set = 0, binding = 0) uniform sampler2D src;
-layout(set = 0, binding = 1, rgba16f) uniform restrict writeonly image2D dst;
+layout(location = 0) out vec4 dst;
 void main() {
-	ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-	if (any(greaterThanEqual(px, p.size.xy))) {
-		return;
-	}
-	vec2 uv = (vec2(px) + 0.5) / vec2(p.size.xy);
+	vec2 uv = gl_FragCoord.xy / vec2(p.size.xy);
 	vec2 to_sun = p.sun.xy - uv;
 	float dist = length(to_sun);
 	// Never past the sun itself.
@@ -172,46 +180,43 @@ void main() {
 		bool inside = all(greaterThanEqual(q, vec2(0.0))) && all(lessThanEqual(q, vec2(1.0)));
 		sum += inside ? texture(src, q) : vec4(0.0, 0.0, 0.0, 1.0);
 	}
-	imageStore(dst, px, sum / float(@SAMPLES@));
+	dst = sum / float(@SAMPLES@);
 }
 )",
 	// PASS_COMPOSITE: the rays onto the frame, drawn (blended) rather than
 	// written from a compute pass: the Mobile renderer's color buffer can't be
 	// a storage image. The blend makes it frame * shade + rays.
 	R"(
-#[vertex]
-#version 450
-void main() {
-	vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
-	gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
-}
-#[fragment]
-#version 450
+@VERTEX@
 @PARAMS@
 layout(set = 0, binding = 0) uniform sampler2D shafts;
-layout(set = 0, binding = 1) uniform sampler2D depth_tex;
+layout(set = 0, binding = 1) uniform @DEPTH@ depth_tex;
 layout(set = 0, binding = 2) uniform sampler2D gas_tex;
 layout(location = 0) out vec4 frag;
 void main() {
 	vec2 uv = gl_FragCoord.xy / vec2(p.size.zw);
 	vec4 s = texture(shafts, uv);
-	// How much open air this pixel itself shows, as the prepare pass measures it
-	// (the sky: all of it; geometry: by its distance, out to the depth range).
-	// The sky's own sun glow doesn't know the sun is blocked, so open air on the
-	// way to a blocked sun is darkened -- the shadows between the shafts; an
-	// occluder's own surface isn't (a wall in front of the sun is no darker for
-	// it).
-	ivec2 q = min(ivec2(gl_FragCoord.xy), p.size.zw - 1);
-	float z = texelFetch(depth_tex, q, 0).r;
-	vec2 ndc = (vec2(q) + 0.5) / vec2(p.size.zw) * 2.0 - 1.0;
-	vec4 v = p.inv_proj * vec4(ndc, z, 1.0);
-	float air = z <= 0.0 ? 1.0 : clamp(length(v.xyz / v.w) / max(p.misc.w, 1e-3), 0.0, 1.0);
-	// Gas (PhysXFlow3D smoke) is open air too, wherever it hangs: its depth is
-	// what's behind it.
-	air = max(air, texture(gas_tex, uv).r);
-	// Darkened by how blocked the way to the sun is, near the sun only (further
-	// out the rays have spread too thin to show).
-	float shade = 1.0 - p.misc.x * air * (1.0 - s.a) * near_sun(uv) * p.sun.z;
+	float shade = 1.0;
+	float near = near_sun(uv);
+	if (near > 0.0 && s.a < 1.0) {
+		// How much open air this pixel itself shows, as the prepare pass measures it
+		// (the sky: all of it; geometry: by its distance, out to the depth range).
+		// The sky's own sun glow doesn't know the sun is blocked, so open air on the
+		// way to a blocked sun is darkened -- the shadows between the shafts; an
+		// occluder's own surface isn't (a wall in front of the sun is no darker for
+		// it).
+		ivec2 q = min(ivec2(gl_FragCoord.xy), p.size.zw - 1);
+		float z = texelFetch(depth_tex, q, 0).r;
+		vec2 ndc = (vec2(q) + 0.5) / vec2(p.size.zw) * 2.0 - 1.0;
+		vec4 v = p.inv_proj * vec4(ndc, z, 1.0);
+		float air = z <= 0.0 ? 1.0 : clamp(length(v.xyz / v.w) / max(p.misc.w, 1e-3), 0.0, 1.0);
+		// Gas (PhysXFlow3D smoke) is open air too, wherever it hangs: its depth is
+		// what's behind it.
+		air = max(air, texture(gas_tex, uv).r);
+		// Darkened by how blocked the way to the sun is, near the sun only (further
+		// out the rays have spread too thin to show).
+		shade -= p.misc.x * air * (1.0 - s.a) * near * p.sun.z;
+	}
 	frag = vec4(s.rgb * p.bloom.rgb * p.sun.z / p.misc.y, shade);
 }
 )",
@@ -353,15 +358,17 @@ PhysXLightShaftsEffect::~PhysXLightShaftsEffect() {
 				rd->free_rid(r);
 			}
 		}
-		for (const KeyValue<int64_t, RID> &kv : composite_pipelines) {
-			rd->free_rid(kv.value);
-		}
-		for (int i = 0; i < PASS_COUNT; i++) {
-			if (pipelines[i].is_valid()) {
-				rd->free_rid(pipelines[i]);
+		for (int samples = 0; samples < 2; samples++) {
+			for (const KeyValue<int64_t, RID> &kv : composite_pipelines[samples]) {
+				rd->free_rid(kv.value);
 			}
-			if (shaders[i].is_valid()) {
-				rd->free_rid(shaders[i]);
+			for (int i = 0; i < PASS_COUNT; i++) {
+				if (pipelines[samples][i].is_valid()) {
+					rd->free_rid(pipelines[samples][i]);
+				}
+				if (shaders[samples][i].is_valid()) {
+					rd->free_rid(shaders[samples][i]);
+				}
 			}
 		}
 		if (linear_sampler.is_valid()) {
@@ -371,31 +378,31 @@ PhysXLightShaftsEffect::~PhysXLightShaftsEffect() {
 }
 
 bool PhysXLightShaftsEffect::_ensure(RenderingDevice *p_rd) {
-	if (shaders[PASS_COMPOSITE].is_valid()) {
+	if (linear_sampler.is_valid()) {
 		return true;
 	}
 	if (failed) {
 		return false;
 	}
 	failed = true;
-	for (int i = 0; i < PASS_COUNT; i++) {
+	for (int i = 0; i < PASS_COUNT * 2; i++) {
+		const int pass = i % PASS_COUNT;
+		const bool samples = i >= PASS_COUNT;
+		if (samples && pass == PASS_BLUR) {
+			continue; // it reads no depth
+		}
 		Ref<RDShaderFile> file;
 		file.instantiate();
-		const String source = String(SHADERS[i]).replace("@PARAMS@", PARAMS).replace("@SAMPLES@", itos(SAMPLES));
-		ERR_FAIL_COND_V_MSG(physx_parse_shader(file, source) != OK, false, vformat("PhysXLightShafts3D: %s shader failed to compile.", PASS_NAMES[i]));
+		const String source = String(SHADERS[pass]).replace("@VERTEX@", VERTEX).replace("@PARAMS@", PARAMS).replace("@SAMPLES@", itos(SAMPLES)).replace("@DEPTH@", samples ? "sampler2DMS" : "sampler2D");
+		ERR_FAIL_COND_V_MSG(physx_parse_shader(file, source) != OK, false, vformat("PhysXLightShafts3D: %s shader failed to compile.", PASS_NAMES[pass]));
 		Ref<RDShaderSPIRV> spirv = file->get_spirv();
 		ERR_FAIL_COND_V(spirv.is_null(), false);
-		const bool raster = i == PASS_COMPOSITE;
-		for (RD::ShaderStage stage : raster ? Vector<RD::ShaderStage>({ RD::SHADER_STAGE_VERTEX, RD::SHADER_STAGE_FRAGMENT }) : Vector<RD::ShaderStage>({ RD::SHADER_STAGE_COMPUTE })) {
+		for (RD::ShaderStage stage : { RD::SHADER_STAGE_VERTEX, RD::SHADER_STAGE_FRAGMENT }) {
 			const String err = spirv->get_stage_compile_error(stage);
-			ERR_FAIL_COND_V_MSG(!err.is_empty(), false, vformat("PhysXLightShafts3D: %s shader: %s", PASS_NAMES[i], err));
+			ERR_FAIL_COND_V_MSG(!err.is_empty(), false, vformat("PhysXLightShafts3D: %s shader: %s", PASS_NAMES[pass], err));
 		}
-		shaders[i] = p_rd->shader_create_from_spirv(file->get_spirv_stages());
-		ERR_FAIL_COND_V(!shaders[i].is_valid(), false);
-		if (!raster) {
-			pipelines[i] = p_rd->compute_pipeline_create(shaders[i]);
-			ERR_FAIL_COND_V(!pipelines[i].is_valid(), false);
-		}
+		shaders[samples][pass] = p_rd->shader_create_from_spirv(file->get_spirv_stages());
+		ERR_FAIL_COND_V(!shaders[samples][pass].is_valid(), false);
 	}
 	RD::SamplerState linear;
 	linear.mag_filter = RD::SAMPLER_FILTER_LINEAR;
@@ -408,7 +415,7 @@ bool PhysXLightShaftsEffect::_ensure(RenderingDevice *p_rd) {
 }
 
 void PhysXLightShaftsEffect::_free_targets(RenderingDevice *p_rd) {
-	for (RID *r : { &half_a, &half_b, &gas_cover }) {
+	for (RID *r : { &light, &blurred[0], &blurred[1], &gas_cover }) {
 		if (r->is_valid()) {
 			p_rd->free_rid(*r);
 			*r = RID();
@@ -418,7 +425,7 @@ void PhysXLightShaftsEffect::_free_targets(RenderingDevice *p_rd) {
 }
 
 void PhysXLightShaftsEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i &p_size) {
-	if (p_size == half_size && half_a.is_valid()) {
+	if (p_size == half_size && light.is_valid()) {
 		return;
 	}
 	_free_targets(p_rd);
@@ -427,23 +434,36 @@ void PhysXLightShaftsEffect::_ensure_targets(RenderingDevice *p_rd, const Size2i
 	tf.width = p_size.x;
 	tf.height = p_size.y;
 	tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
-	tf.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
-	half_a = p_rd->texture_create(tf, RD::TextureView());
-	half_b = p_rd->texture_create(tf, RD::TextureView());
+	tf.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+	light = p_rd->texture_create(tf, RD::TextureView());
 	tf.format = RD::DATA_FORMAT_R16_SFLOAT;
 	gas_cover = p_rd->texture_create(tf, RD::TextureView());
+	tf.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+	tf.width = (p_size.x + 1) / 2;
+	tf.height = (p_size.y + 1) / 2;
+	for (RID &r : blurred) {
+		r = p_rd->texture_create(tf, RD::TextureView());
+	}
 }
 
-void PhysXLightShaftsEffect::_dispatch(RenderingDevice *p_rd, int p_pass, const Vector<RD::Uniform> &p_uniforms, const Size2i &p_size, const void *p_push, uint32_t p_push_size) {
-	const RID set = p_rd->uniform_set_create(p_uniforms, shaders[p_pass], 0);
+void PhysXLightShaftsEffect::_draw(RenderingDevice *p_rd, int p_pass, bool p_samples, const Vector<RD::Uniform> &p_uniforms, const Vector<RID> &p_targets, const void *p_push, uint32_t p_push_size) {
+	const RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache_multipass(p_targets, Vector<RD::FramebufferPass>(), 1);
+	ERR_FAIL_COND(!framebuffer.is_valid());
+	RID &pipeline = pipelines[p_samples][p_pass];
+	if (!pipeline.is_valid()) { // each pass has targets of one format
+		RD::PipelineColorBlendState blend;
+		blend.attachments.resize(p_targets.size());
+		pipeline = p_rd->render_pipeline_create(shaders[p_samples][p_pass], p_rd->framebuffer_get_format(framebuffer), RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend);
+		ERR_FAIL_COND(!pipeline.is_valid());
+	}
+	const RID set = p_rd->uniform_set_create(p_uniforms, shaders[p_samples][p_pass], 0);
 	ERR_FAIL_COND(!set.is_valid());
-	// Its own compute list per pass: the next pass then sees this one's writes.
-	const RD::ComputeListID list = p_rd->compute_list_begin();
-	p_rd->compute_list_bind_compute_pipeline(list, pipelines[p_pass]);
-	p_rd->compute_list_bind_uniform_set(list, set, 0);
-	p_rd->compute_list_set_push_constant(list, p_push, p_push_size);
-	p_rd->compute_list_dispatch(list, (p_size.x + 7) / 8, (p_size.y + 7) / 8, 1);
-	p_rd->compute_list_end();
+	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_IGNORE_COLOR_ALL);
+	p_rd->draw_list_bind_render_pipeline(list, pipeline);
+	p_rd->draw_list_bind_uniform_set(list, set, 0);
+	p_rd->draw_list_set_push_constant(list, p_push, p_push_size);
+	p_rd->draw_list_draw(list, false, 1, 3);
+	p_rd->draw_list_end();
 	p_rd->free_rid(set);
 }
 
@@ -521,8 +541,10 @@ void PhysXLightShaftsEffect::_render_view(RenderingDevice *p_rd, const Snapshot 
 		return;
 	}
 
-	// Only now that there is something to draw: asking for it may have the samples of the depth merged.
-	const RID depth = p_buffers->get_view_count() > 1 ? p_buffers->get_depth_texture(p_view) : p_buffers->get_depth_texture();
+	// Samples that nobody has merged yet stay so, one of them will do.
+	const bool stereo = p_buffers->get_view_count() > 1;
+	const bool samples = p_buffers->depth_waiting;
+	const RID depth = samples ? (stereo ? p_buffers->get_depth_msaa(p_view) : p_buffers->get_depth_msaa()) : (stereo ? p_buffers->get_depth_texture(p_view) : p_buffers->get_depth_texture());
 	ERR_FAIL_COND(!depth.is_valid());
 
 	const Size2i half((frame.x + 1) / 2, (frame.y + 1) / 2);
@@ -560,25 +582,26 @@ void PhysXLightShaftsEffect::_render_view(RenderingDevice *p_rd, const Snapshot 
 	push.size[2] = frame.x;
 	push.size[3] = frame.y;
 
-	_dispatch(rd, PASS_PREPARE, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, color })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ linear_sampler, depth })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 2, half_a), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 3, Vector<RID>({ linear_sampler, p_backdrop.is_valid() ? p_backdrop : color })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 4, gas_cover) }, half, &push, sizeof(push));
+	_draw(rd, PASS_PREPARE, samples, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, color })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ linear_sampler, depth })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ linear_sampler, p_backdrop.is_valid() ? p_backdrop : color })) }, { light, gas_cover }, &push, sizeof(push));
 	// Three passes, each reaching SAMPLES times further: the last reaches the
 	// full ray length.
-	RID src = half_a;
-	RID dst = half_b;
+	RID src = light;
+	push.size[0] = (half.x + 1) / 2;
+	push.size[1] = (half.y + 1) / 2;
 	for (int pass = 0; pass < 3; pass++) {
 		push.misc[1] = s.ray_length / (float)(pass == 0 ? SAMPLES * SAMPLES : (pass == 1 ? SAMPLES : 1));
-		_dispatch(rd, PASS_BLUR, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, src })), RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, dst) }, half, &push, sizeof(push));
-		SWAP(src, dst);
+		_draw(rd, PASS_BLUR, false, { RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, src })) }, { blurred[pass % 2] }, &push, sizeof(push));
+		src = blurred[pass % 2];
 	}
 	push.misc[1] = luminance;
-	_composite(rd, color, src, depth, &push, sizeof(push));
+	_composite(rd, samples, color, src, depth, &push, sizeof(push));
 }
 
-void PhysXLightShaftsEffect::_composite(RenderingDevice *p_rd, const RID &p_color, const RID &p_shafts, const RID &p_depth, const void *p_push, uint32_t p_push_size) {
+void PhysXLightShaftsEffect::_composite(RenderingDevice *p_rd, bool p_samples, const RID &p_color, const RID &p_shafts, const RID &p_depth, const void *p_push, uint32_t p_push_size) {
 	const RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache(p_color);
 	ERR_FAIL_COND(!framebuffer.is_valid());
 	const RD::FramebufferFormatID format = p_rd->framebuffer_get_format(framebuffer);
-	RID *pipeline = composite_pipelines.getptr(format);
+	RID *pipeline = composite_pipelines[p_samples].getptr(format);
 	if (pipeline == nullptr) {
 		// frame * shade (the fragment's alpha) + rays (its color); the frame's
 		// own alpha kept.
@@ -594,11 +617,11 @@ void PhysXLightShaftsEffect::_composite(RenderingDevice *p_rd, const RID &p_colo
 		blend.attachments.push_back(attachment);
 		RD::PipelineMultisampleState multisample;
 		multisample.sample_count = p_rd->framebuffer_format_get_texture_samples(format);
-		const RID created = p_rd->render_pipeline_create(shaders[PASS_COMPOSITE], format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), multisample, RD::PipelineDepthStencilState(), blend);
+		const RID created = p_rd->render_pipeline_create(shaders[p_samples][PASS_COMPOSITE], format, RD::INVALID_ID, RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), multisample, RD::PipelineDepthStencilState(), blend);
 		ERR_FAIL_COND(!created.is_valid());
-		pipeline = &composite_pipelines.insert(format, created)->value;
+		pipeline = &composite_pipelines[p_samples].insert(format, created)->value;
 	}
-	const RID set = p_rd->uniform_set_create(Vector<RD::Uniform>({ RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, p_shafts })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ linear_sampler, p_depth })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ linear_sampler, gas_cover })) }), shaders[PASS_COMPOSITE], 0);
+	const RID set = p_rd->uniform_set_create(Vector<RD::Uniform>({ RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, p_shafts })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ linear_sampler, p_depth })), RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ linear_sampler, gas_cover })) }), shaders[p_samples][PASS_COMPOSITE], 0);
 	ERR_FAIL_COND(!set.is_valid());
 	const RD::DrawListID list = p_rd->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL);
 	p_rd->draw_list_bind_render_pipeline(list, *pipeline);
