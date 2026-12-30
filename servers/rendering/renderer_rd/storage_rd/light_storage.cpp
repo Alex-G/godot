@@ -52,6 +52,7 @@ LightStorage::LightStorage() {
 
 	directional_shadow.size = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/size");
 	directional_shadow.use_16_bits = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/16_bits");
+	directional_shadow.half_size_far_splits = GLOBAL_GET("rendering/lights_and_shadows/directional_shadow/half_size_far_splits");
 
 	using_lightmap_array = true; // high end
 	if (using_lightmap_array) {

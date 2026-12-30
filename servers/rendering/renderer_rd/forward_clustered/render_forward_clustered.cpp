@@ -2767,6 +2767,10 @@ void RenderForwardClustered::_render_shadow_pass(RID p_light, RID p_shadow_atlas
 			}
 		}
 
+		if (p_pass > 0 && light_storage->has_half_size_far_splits()) {
+			atlas_rect.size /= 2;
+		}
+
 		float directional_shadow_size = light_storage->directional_shadow_get_size();
 		Rect2 atlas_rect_norm = atlas_rect;
 		atlas_rect_norm.position /= directional_shadow_size;
